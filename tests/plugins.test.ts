@@ -269,7 +269,15 @@ describe('compression plugin', () => {
     const { kit } = await started({ autoSync: false, storage, plugins: [compressionPlugin({ threshold: 100 })] })
     kit.push({ resource: 'a', method: 'POST', payload: big })
     kit.push({ resource: 'a', method: 'POST', payload: { small: true } })
-    await flush(30)
+    // Compression is async (CompressionStream); wait for both writes instead of a fixed delay.
+    await vi.waitFor(
+      async () => {
+        const rows = await storage.getAll()
+        expect(rows).toHaveLength(2)
+        expect(rows[0]!.payload).toMatchObject({ __compressed: true })
+      },
+      { timeout: 5000, interval: 10 }
+    )
     const stored = await storage.getAll()
     expect(stored[0]!.payload).toMatchObject({ __compressed: true, algorithm: 'gzip' })
     expect(JSON.stringify(stored[0]!.payload).length).toBeLessThan(1000)
