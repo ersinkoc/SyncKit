@@ -11,9 +11,9 @@ export type OperationStatus =
   | 'pending' // Waiting to be synced
   | 'syncing' // Currently being synced
   | 'success' // Successfully synced
-  | 'failed' // Failed after max retries
-  | 'conflict' // Conflict detected
-  | 'cancelled' // Manually cancelled
+  | 'failed' // Last attempt failed (an automatic retry is scheduled when `nextRetryAt` is set)
+  | 'conflict' // Waiting for a manual conflict resolution
+  | 'cancelled' // Cancelled by a plugin's beforeSync hook
 
 /**
  * Core operation data structure.
@@ -45,13 +45,24 @@ export interface Operation<TPayload = unknown> {
   batchId: string | null
   /** Custom metadata */
   metadata: Record<string, unknown>
+  /**
+   * Monotonic enqueue sequence. Preserves FIFO replay order (within a priority)
+   * across reloads, even for operations created in the same millisecond.
+   */
+  seq?: number
+  /** Timestamp of the next scheduled automatic retry, or null if none is scheduled */
+  nextRetryAt?: number | null
 }
 
 /**
  * Input for creating a new operation.
  */
 export interface OperationInput<TPayload = unknown> {
-  /** Optional custom ID (auto-generated if not provided) */
+  /**
+   * Optional custom ID (auto-generated if not provided). Acts as an idempotency key:
+   * pushing an ID that is already queued returns the queued operation instead of
+   * adding a duplicate.
+   */
   id?: string
   /** Resource path */
   resource: string
@@ -247,6 +258,7 @@ export type EventType =
   | 'batch-complete'
   | 'pause'
   | 'resume'
+  | 'storage-error'
 
 /**
  * Base event structure.
@@ -398,6 +410,14 @@ export interface ResumeEvent extends BaseEvent {
 }
 
 /**
+ * Persisting or loading the queue failed (e.g. quota exceeded).
+ */
+export interface StorageErrorEvent extends BaseEvent {
+  type: 'storage-error'
+  error: Error
+}
+
+/**
  * Union of all possible events.
  */
 export type KernelEvent =
@@ -417,6 +437,7 @@ export type KernelEvent =
   | BatchCompleteEvent
   | PauseEvent
   | ResumeEvent
+  | StorageErrorEvent
 
 /**
  * Event handler function.
@@ -434,18 +455,48 @@ export type Unsubscribe = () => void
  * Plugin hook functions.
  */
 export interface PluginHooks {
-  /** Called before operation is pushed to queue (can modify or reject) */
-  beforePush?: (operation: OperationInput) => OperationInput | false | Promise<OperationInput | false>
+  /**
+   * Called synchronously before an operation is pushed to the queue.
+   * Return a modified input, `false` to reject the operation, or nothing to keep it.
+   */
+  beforePush?: (operation: OperationInput) => OperationInput | false | void
   /** Called after operation is pushed to queue */
   afterPush?: (operation: Operation) => void | Promise<void>
   /** Called before sync (can cancel by returning false) */
   beforeSync?: (operation: Operation) => boolean | Promise<boolean>
+  /**
+   * Called with a copy of the operation right before it is handed to the executor.
+   * Return the (possibly transformed) copy; the queued operation is not modified.
+   */
+  beforeExecute?: (operation: Operation) => Operation | Promise<Operation>
   /** Called after sync completes (success or failure) */
   afterSync?: (operation: Operation, result: SyncResult) => void | Promise<void>
-  /** Called before retry (can cancel by returning false) */
+  /** Called before an automatic retry (can cancel by returning false) */
   beforeRetry?: (operation: Operation, attempt: number) => boolean | Promise<boolean>
-  /** Called when conflict is detected (can provide resolution) */
-  onConflict?: (conflict: ConflictData) => ConflictResolution | undefined | Promise<ConflictResolution | undefined>
+  /** Called when a conflict is detected (return a resolution to override the strategy) */
+  onConflict?: (
+    conflict: ConflictData
+  ) => ConflictResolution | undefined | Promise<ConflictResolution | undefined>
+  /**
+   * Called with a copy of each operation before it is written to storage.
+   * Return the stored form (e.g. with an encrypted payload).
+   */
+  beforePersist?: (operation: Operation) => Operation | Promise<Operation>
+  /** Inverse of `beforePersist`: called for each operation loaded from storage. */
+  afterLoad?: (operation: Operation) => Operation | Promise<Operation>
+  /**
+   * Split the pending operations (in sync order) into groups. The kernel syncs the
+   * first group, then asks again. Used by the batching plugin.
+   */
+  groupForSync?: (operations: Operation[]) => Operation[][]
+  /**
+   * Execute a group of operations in one request. Resolve with one result per
+   * operation (an `Error` instance marks that operation as failed), or with
+   * `undefined` to let the kernel run the executor for each operation.
+   */
+  executeBatch?: (operations: Operation[]) => Promise<unknown[] | undefined>
+  /** Delay (ms) before an automatic sync triggered by `push()` starts. */
+  syncDelay?: () => number
   /** Called when network goes online */
   onOnline?: () => void | Promise<void>
   /** Called when network goes offline */
@@ -473,6 +524,7 @@ export interface Plugin {
   /** Plugin hooks */
   hooks?: PluginHooks
   /** Plugin-specific API exposed to users */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- each plugin exposes its own API shape
   api?: any
 }
 
@@ -492,13 +544,16 @@ export interface PluginInfo {
 export interface KernelOptions<TPayload = unknown, TResult = unknown> {
   /** Unique identifier for this instance (used for storage key) */
   name: string
-  /** Storage adapter or built-in storage type */
-  storage: 'indexeddb' | 'localstorage' | StorageAdapter
+  /** Storage adapter or built-in storage type (default: 'indexeddb') */
+  storage?: 'indexeddb' | 'localstorage' | 'memory' | StorageAdapter
   /** Function to execute sync operations */
   executor: Executor<TPayload, TResult>
   /** Conflict resolution strategy */
   conflictStrategy?: ConflictStrategy
-  /** Custom conflict handler (required if strategy is 'custom') */
+  /**
+   * Custom conflict handler (required if strategy is 'custom'; when given without a
+   * strategy, the strategy defaults to 'custom').
+   */
   onConflict?: ConflictHandler<TPayload, TResult>
   /** Retry configuration */
   retry?: Partial<RetryOptions>
@@ -600,6 +655,23 @@ export interface SyncKit<TPayload = unknown, TResult = unknown> {
    */
   retryAll(): Promise<SyncResult<TResult>[]>
 
+  /**
+   * Move a failed, cancelled or conflicted operation back to 'pending' so the next
+   * sync picks it up (in queue order).
+   * @param operationId - Operation ID
+   * @returns true if the operation was re-queued
+   */
+  requeue(operationId: string): boolean
+
+  /**
+   * Resolve an operation that is waiting for a manual conflict decision
+   * (status 'conflict').
+   * @param operationId - Operation ID
+   * @param resolution - 'server', 'client' or `{ merged }`
+   * @returns true if a pending conflict was resolved
+   */
+  resolveConflict(operationId: string, resolution: ConflictResolution<TPayload>): boolean
+
   // ===== Network Status =====
 
   /**
@@ -630,13 +702,13 @@ export interface SyncKit<TPayload = unknown, TResult = unknown> {
    * Register a plugin.
    * @param plugin - Plugin to register
    */
-  register(plugin: Plugin): void
+  register(plugin: Plugin): Promise<void>
 
   /**
    * Unregister a plugin.
    * @param pluginName - Name of plugin to unregister
    */
-  unregister(pluginName: string): void
+  unregister(pluginName: string): Promise<void>
 
   /**
    * Get a registered plugin by name.

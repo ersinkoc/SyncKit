@@ -51,6 +51,22 @@
     "examples",
     "website",
     "*.cjs",
-    "*.mjs"
+    "*.mjs",
+    "tests/package"
+  ],
+  "overrides": [
+    {
+      "files": [
+        "tests/**/*.ts",
+        "tests/**/*.tsx"
+      ],
+      "env": {
+        "node": true
+      },
+      "rules": {
+        "@typescript-eslint/no-explicit-any": "off",
+        "@typescript-eslint/no-non-null-assertion": "off"
+      }
+    }
   ]
 }

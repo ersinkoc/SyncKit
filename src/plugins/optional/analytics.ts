@@ -1,4 +1,4 @@
-import type { Plugin, SyncKit, KernelEvent, Operation } from '../../types'
+import type { Plugin, SyncKit, KernelEvent, Operation, Unsubscribe } from '../../types'
 
 /**
  * Analytics metric.
@@ -158,8 +158,8 @@ export class AnalyticsPlugin implements Plugin {
     avgSyncTime: 0,
     successRate: 0,
     errorRate: 0,
-    errorsByType: {},
-    operationsByResource: {},
+    errorsByType: Object.create(null) as Record<string, number>,
+    operationsByResource: Object.create(null) as Record<string, number>,
     networkUptime: 1,
   }
   private events: AnalyticsEvent[] = []
@@ -168,7 +168,9 @@ export class AnalyticsPlugin implements Plugin {
   private networkOnlineTime = 0
   private networkTotalTime = 0
   private lastNetworkChange = Date.now()
-  private aggregationTimer?: number
+  private currentlyOnline = true
+  private aggregationTimer?: ReturnType<typeof setInterval>
+  private unsubscribe?: Unsubscribe
   api!: AnalyticsAPI
 
   constructor(options: AnalyticsOptions = {}) {
@@ -183,15 +185,17 @@ export class AnalyticsPlugin implements Plugin {
 
   install(kernel: SyncKit): void {
     this.kernel = kernel
+    this.currentlyOnline = kernel.isOnline()
+    this.lastNetworkChange = Date.now()
 
     // Subscribe to all events
-    this.kernel.onAny((event) => {
+    this.unsubscribe = this.kernel.onAny((event) => {
       this.handleEvent(event)
     })
 
     // Start aggregation timer
     if (this.options.aggregationInterval > 0) {
-      this.aggregationTimer = window.setInterval(() => {
+      this.aggregationTimer = setInterval(() => {
         this.aggregateMetrics()
       }, this.options.aggregationInterval)
     }
@@ -207,9 +211,13 @@ export class AnalyticsPlugin implements Plugin {
   }
 
   async uninstall(): Promise<void> {
+    this.unsubscribe?.()
+    this.unsubscribe = undefined
     if (this.aggregationTimer) {
       clearInterval(this.aggregationTimer)
+      this.aggregationTimer = undefined
     }
+    this.kernel = undefined
   }
 
   /**
@@ -230,25 +238,26 @@ export class AnalyticsPlugin implements Plugin {
     switch (event.type) {
       case 'push':
         this.metrics.totalQueued++
-        this.trackOperationByResource((event as any).operation)
+        this.trackOperationByResource(event.operation)
         break
 
       case 'sync-start':
         if (this.options.trackPerformance) {
-          this.operationStartTimes.set((event as any).operation.id, Date.now())
+          this.operationStartTimes.set(event.operation.id, Date.now())
         }
         break
 
       case 'sync-success':
         this.metrics.totalSynced++
         if (this.options.trackPerformance) {
-          this.trackSyncTime((event as any).operation)
+          this.trackSyncTime(event.operation)
         }
         break
 
       case 'sync-error':
         this.metrics.totalFailed++
-        this.trackError((event as any).error)
+        this.operationStartTimes.delete(event.operation.id)
+        this.trackError(event.error)
         break
 
       case 'retry':
@@ -327,7 +336,7 @@ export class AnalyticsPlugin implements Plugin {
    * @private
    */
   private trackError(error: Error): void {
-    const errorType = error.name || 'Unknown'
+    const errorType = error?.name || 'Unknown'
     this.metrics.errorsByType[errorType] = (this.metrics.errorsByType[errorType] || 0) + 1
   }
 
@@ -335,18 +344,25 @@ export class AnalyticsPlugin implements Plugin {
    * Track network status change.
    * @private
    */
-  private trackNetworkChange(_online: boolean): void {
-    const now = Date.now()
-    const duration = now - this.lastNetworkChange
+  private trackNetworkChange(online: boolean): void {
+    this.accumulateNetworkTime()
+    this.currentlyOnline = online
+  }
 
-    if (navigator.onLine) {
+  /**
+   * Add the time since the last change to the totals, attributed to the state the
+   * network was in during that interval.
+   * @private
+   */
+  private accumulateNetworkTime(): void {
+    const now = Date.now()
+    const duration = Math.max(0, now - this.lastNetworkChange)
+    if (this.currentlyOnline) {
       this.networkOnlineTime += duration
     }
-
     this.networkTotalTime += duration
     this.lastNetworkChange = now
 
-    // Update uptime percentage
     if (this.networkTotalTime > 0) {
       this.metrics.networkUptime = this.networkOnlineTime / this.networkTotalTime
     }
@@ -357,6 +373,8 @@ export class AnalyticsPlugin implements Plugin {
    * @private
    */
   private aggregateMetrics(): void {
+    this.accumulateNetworkTime()
+
     // Calculate average sync time
     if (this.syncTimes.length > 0) {
       const sum = this.syncTimes.reduce((acc, time) => acc + time, 0)
@@ -377,7 +395,11 @@ export class AnalyticsPlugin implements Plugin {
    */
   private getMetrics(): AnalyticsMetric {
     this.aggregateMetrics()
-    return { ...this.metrics }
+    return {
+      ...this.metrics,
+      errorsByType: { ...this.metrics.errorsByType },
+      operationsByResource: { ...this.metrics.operationsByResource },
+    }
   }
 
   /**
@@ -410,8 +432,8 @@ export class AnalyticsPlugin implements Plugin {
       avgSyncTime: 0,
       successRate: 0,
       errorRate: 0,
-      errorsByType: {},
-      operationsByResource: {},
+      errorsByType: Object.create(null) as Record<string, number>,
+      operationsByResource: Object.create(null) as Record<string, number>,
       networkUptime: 1,
     }
     this.syncTimes = []
@@ -419,6 +441,7 @@ export class AnalyticsPlugin implements Plugin {
     this.networkOnlineTime = 0
     this.networkTotalTime = 0
     this.lastNetworkChange = Date.now()
+    this.currentlyOnline = this.kernel ? this.kernel.isOnline() : true
   }
 
   /**

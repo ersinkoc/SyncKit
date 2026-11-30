@@ -1,4 +1,20 @@
-import type { Plugin, SyncKit } from '../../types'
+import type { Plugin, SyncKit, Unsubscribe } from '../../types'
+
+interface SyncRegistrationLike {
+  sync?: { register(tag: string): Promise<void>; getTags(): Promise<string[]> }
+  periodicSync?: {
+    register(tag: string, options?: { minInterval: number }): Promise<void>
+    unregister(tag: string): Promise<void>
+  }
+}
+
+function hasServiceWorker(): boolean {
+  return typeof navigator !== 'undefined' && navigator !== null && 'serviceWorker' in navigator
+}
+
+function hasGlobal(name: string): boolean {
+  return typeof globalThis !== 'undefined' && name in globalThis
+}
 
 /**
  * Background Sync options.
@@ -28,6 +44,14 @@ export interface BackgroundSyncOptions {
    * @default 3600000 (1 hour)
    */
   periodicInterval?: number
+
+  /**
+   * Register a background sync (tag = `tagPrefix`) automatically when an operation
+   * is pushed while offline or a sync attempt fails, and sync when the service
+   * worker posts `{ type: 'SYNC_NOW' }`.
+   * @default true
+   */
+  autoRegister?: boolean
 }
 
 /**
@@ -67,6 +91,9 @@ export class BackgroundSyncPlugin implements Plugin {
 
   private options: Required<Omit<BackgroundSyncOptions, 'swRegistration'>> &
     Pick<BackgroundSyncOptions, 'swRegistration'>
+  private kernel?: SyncKit
+  private unsubscribes: Unsubscribe[] = []
+  private messageListener?: (event: MessageEvent) => void
   api!: BackgroundSyncAPI
 
   constructor(options: BackgroundSyncOptions = {}) {
@@ -75,13 +102,35 @@ export class BackgroundSyncPlugin implements Plugin {
       tagPrefix: options.tagPrefix || 'synckit-sync',
       periodicSync: options.periodicSync ?? false,
       periodicInterval: options.periodicInterval || 3600000,
+      autoRegister: options.autoRegister ?? true,
     }
   }
 
-  async install(_kernel: SyncKit): Promise<void> {
+  async install(kernel: SyncKit): Promise<void> {
+    this.kernel = kernel
+
     // Check if Background Sync is supported
     if (!this.isSupported()) {
-      console.warn('Background Sync API not supported. Plugin will be inactive.')
+      console.warn('[synckit] Background Sync API not supported. Plugin will be inactive.')
+    } else if (this.options.autoRegister) {
+      this.unsubscribes.push(
+        kernel.on('push', () => {
+          if (!kernel.isOnline()) void this.register(this.options.tagPrefix)
+        }),
+        kernel.on('sync-error', (event) => {
+          if (event.willRetry || !kernel.isOnline()) void this.register(this.options.tagPrefix)
+        })
+      )
+      // The service worker asks open pages to sync instead of sending duplicates
+      this.messageListener = (event: MessageEvent) => {
+        const data = event.data as { type?: string } | null
+        if (data?.type === 'SYNC_NOW' && this.kernel) {
+          void this.kernel.sync().catch((error) => {
+            console.error('[synckit] Sync requested by service worker failed:', error)
+          })
+        }
+      }
+      navigator.serviceWorker.addEventListener('message', this.messageListener)
     }
 
     // Register periodic sync if enabled
@@ -99,16 +148,19 @@ export class BackgroundSyncPlugin implements Plugin {
   }
 
   async uninstall(): Promise<void> {
+    this.unsubscribes.forEach((unsub) => unsub())
+    this.unsubscribes = []
+    if (this.messageListener && hasServiceWorker()) {
+      navigator.serviceWorker.removeEventListener('message', this.messageListener)
+    }
+    this.messageListener = undefined
+    this.kernel = undefined
+
     // Unregister periodic sync if enabled
     if (this.options.periodicSync && this.isPeriodicSyncSupported()) {
       await this.unregisterPeriodicSync()
     }
   }
-
-  /**
-   * Plugin hooks.
-   */
-  hooks = {}
 
   /**
    * Register a background sync event.
@@ -119,17 +171,16 @@ export class BackgroundSyncPlugin implements Plugin {
       return
     }
 
-    const swRegistration = this.options.swRegistration
-    if (!swRegistration) {
-      console.warn('Service worker registration not provided. Cannot register background sync.')
+    const swRegistration = this.options.swRegistration as SyncRegistrationLike | undefined
+    if (!swRegistration?.sync) {
       return
     }
 
     try {
       const syncTag = tag || `${this.options.tagPrefix}-${Date.now()}`
-      await (swRegistration as any).sync.register(syncTag)
+      await swRegistration.sync.register(syncTag)
     } catch (error) {
-      console.error('Failed to register background sync:', error)
+      console.error('[synckit] Failed to register background sync:', error)
     }
   }
 
@@ -142,15 +193,15 @@ export class BackgroundSyncPlugin implements Plugin {
       return []
     }
 
-    const swRegistration = this.options.swRegistration
-    if (!swRegistration) {
+    const swRegistration = this.options.swRegistration as SyncRegistrationLike | undefined
+    if (!swRegistration?.sync) {
       return []
     }
 
     try {
-      return await (swRegistration as any).sync.getTags()
+      return await swRegistration.sync.getTags()
     } catch (error) {
-      console.error('Failed to get background sync tags:', error)
+      console.error('[synckit] Failed to get background sync tags:', error)
       return []
     }
   }
@@ -160,11 +211,7 @@ export class BackgroundSyncPlugin implements Plugin {
    * @private
    */
   private isSupported(): boolean {
-    return (
-      'serviceWorker' in navigator &&
-      'SyncManager' in window &&
-      this.options.swRegistration !== undefined
-    )
+    return hasServiceWorker() && hasGlobal('SyncManager') && this.options.swRegistration !== undefined
   }
 
   /**
@@ -173,8 +220,8 @@ export class BackgroundSyncPlugin implements Plugin {
    */
   private isPeriodicSyncSupported(): boolean {
     return (
-      'serviceWorker' in navigator &&
-      'PeriodicSyncManager' in window &&
+      hasServiceWorker() &&
+      hasGlobal('PeriodicSyncManager') &&
       this.options.swRegistration !== undefined
     )
   }
@@ -188,8 +235,8 @@ export class BackgroundSyncPlugin implements Plugin {
       return
     }
 
-    const swRegistration = this.options.swRegistration
-    if (!swRegistration || !(swRegistration as any).periodicSync) {
+    const swRegistration = this.options.swRegistration as SyncRegistrationLike | undefined
+    if (!swRegistration?.periodicSync) {
       return
     }
 
@@ -199,14 +246,14 @@ export class BackgroundSyncPlugin implements Plugin {
       })
 
       if (status.state === 'granted') {
-        await (swRegistration as any).periodicSync.register(this.options.tagPrefix, {
+        await swRegistration.periodicSync.register(this.options.tagPrefix, {
           minInterval: this.options.periodicInterval,
         })
       } else {
-        console.warn('Periodic background sync permission not granted')
+        console.warn('[synckit] Periodic background sync permission not granted')
       }
     } catch (error) {
-      console.error('Failed to register periodic background sync:', error)
+      console.error('[synckit] Failed to register periodic background sync:', error)
     }
   }
 
@@ -219,15 +266,15 @@ export class BackgroundSyncPlugin implements Plugin {
       return
     }
 
-    const swRegistration = this.options.swRegistration
-    if (!swRegistration || !(swRegistration as any).periodicSync) {
+    const swRegistration = this.options.swRegistration as SyncRegistrationLike | undefined
+    if (!swRegistration?.periodicSync) {
       return
     }
 
     try {
-      await (swRegistration as any).periodicSync.unregister(this.options.tagPrefix)
+      await swRegistration.periodicSync.unregister(this.options.tagPrefix)
     } catch (error) {
-      console.error('Failed to unregister periodic background sync:', error)
+      console.error('[synckit] Failed to unregister periodic background sync:', error)
     }
   }
 }

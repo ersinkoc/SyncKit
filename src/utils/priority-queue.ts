@@ -1,16 +1,18 @@
 import type { Priority } from '../types'
 
 /**
- * Item in the priority queue with timestamp for FIFO within same priority.
+ * Item in the priority queue with an ordering key for FIFO within same priority.
  */
 interface QueueItem<T> {
   value: T
-  timestamp: number
+  order: number
 }
 
 /**
  * Priority queue implementation with separate heaps for each priority level.
- * Within the same priority, items are processed FIFO (by timestamp).
+ * Within the same priority, items are processed FIFO (by insertion order, or by the
+ * explicit `order` key passed to `enqueue`). Ordering is stable even when many items
+ * are added within the same millisecond.
  *
  * Time complexity:
  * - enqueue: O(log n)
@@ -23,6 +25,7 @@ export class PriorityQueue<T> {
   private heaps: Map<Priority, QueueItem<T>[]>
   private readonly priorities: Priority[] = ['critical', 'high', 'normal', 'low']
   private _size: number = 0
+  private counter: number = 0
 
   constructor() {
     this.heaps = new Map()
@@ -35,12 +38,17 @@ export class PriorityQueue<T> {
    * Add an item to the queue.
    * @param item - Item to add
    * @param priority - Priority level
+   * @param order - Optional ordering key (lower first); defaults to insertion order
    */
-  enqueue(item: T, priority: Priority): void {
-    const heap = this.heaps.get(priority)!
+  enqueue(item: T, priority: Priority, order?: number): void {
+    const heap = this.heaps.get(priority)
+    if (!heap) {
+      throw new Error(`Invalid priority '${String(priority)}'`)
+    }
+    this.counter++
     const queueItem: QueueItem<T> = {
       value: item,
-      timestamp: Date.now(),
+      order: order ?? this.counter,
     }
 
     heap.push(queueItem)
@@ -132,6 +140,7 @@ export class PriorityQueue<T> {
       this.heaps.set(priority, [])
     })
     this._size = 0
+    this.counter = 0
   }
 
   /**
@@ -149,11 +158,11 @@ export class PriorityQueue<T> {
   }
 
   /**
-   * Compare two queue items (min-heap: smaller timestamp = higher priority).
+   * Compare two queue items (min-heap: smaller order key = dequeued first).
    * @private
    */
   private compare(a: QueueItem<T>, b: QueueItem<T>): number {
-    return a.timestamp - b.timestamp
+    return a.order - b.order
   }
 
   /**
@@ -179,7 +188,7 @@ export class PriorityQueue<T> {
   private bubbleDown(heap: QueueItem<T>[], index: number): void {
     const length = heap.length
 
-    while (true) {
+    for (;;) {
       const leftChild = 2 * index + 1
       const rightChild = 2 * index + 2
       let smallest = index

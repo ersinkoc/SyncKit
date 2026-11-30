@@ -19,6 +19,7 @@ export class IndexedDBStoragePlugin implements Plugin, StorageAdapter {
   type = 'core' as const
 
   private db: IDBDatabase | null = null
+  private opening: Promise<void> | null = null
   private dbName: string
   private storeName: string
   private dbVersion: number
@@ -40,14 +41,31 @@ export class IndexedDBStoragePlugin implements Plugin, StorageAdapter {
   }
 
   /**
-   * Initialize IndexedDB.
+   * Initialize IndexedDB. Concurrent calls share one open request.
    */
   async init(): Promise<void> {
     if (this.db) {
       return // Already initialized
     }
+    if (!this.opening) {
+      this.opening = this.open().finally(() => {
+        this.opening = null
+      })
+    }
+    return this.opening
+  }
 
+  private open(): Promise<void> {
     return new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined' || indexedDB === null) {
+        reject(
+          new Error(
+            "IndexedDB is not available in this environment. Use storage: 'localstorage', 'memory' or a custom adapter."
+          )
+        )
+        return
+      }
+
       try {
         const request = indexedDB.open(this.dbName, this.dbVersion)
 
@@ -56,12 +74,20 @@ export class IndexedDBStoragePlugin implements Plugin, StorageAdapter {
         }
 
         request.onsuccess = () => {
-          this.db = request.result
+          const db = request.result
+          // Let other tabs upgrade the database instead of blocking them forever.
+          db.onversionchange = () => {
+            db.close()
+            if (this.db === db) {
+              this.db = null
+            }
+          }
+          this.db = db
           resolve()
         }
 
-        request.onupgradeneeded = (event) => {
-          const db = (event.target as IDBOpenDBRequest).result
+        request.onupgradeneeded = () => {
+          const db = request.result
 
           // Create object store if it doesn't exist
           if (!db.objectStoreNames.contains(this.storeName)) {
@@ -92,109 +118,99 @@ export class IndexedDBStoragePlugin implements Plugin, StorageAdapter {
     })
   }
 
+  private getDb(): IDBDatabase {
+    if (!this.db) {
+      throw new Error('IndexedDB not initialized')
+    }
+    return this.db
+  }
+
+  /**
+   * Run a request in its own transaction. Read requests resolve with the request
+   * result; write requests resolve only once the transaction has committed.
+   */
+  private run<T>(
+    mode: IDBTransactionMode,
+    action: (store: IDBObjectStore) => IDBRequest<T> | void
+  ): Promise<T | undefined> {
+    const db = this.getDb()
+    return new Promise((resolve, reject) => {
+      let result: T | undefined
+      let settled = false
+      const fail = (error: unknown) => {
+        if (!settled) {
+          settled = true
+          reject(error instanceof Error ? error : new Error(String(error)))
+        }
+      }
+
+      let transaction: IDBTransaction
+      try {
+        transaction = db.transaction(this.storeName, mode)
+      } catch (error) {
+        fail(error)
+        return
+      }
+
+      transaction.oncomplete = () => {
+        if (!settled) {
+          settled = true
+          resolve(result)
+        }
+      }
+      transaction.onerror = () => fail(transaction.error ?? new Error('IndexedDB transaction failed'))
+      transaction.onabort = () => fail(transaction.error ?? new Error('IndexedDB transaction aborted'))
+
+      try {
+        const request = action(transaction.objectStore(this.storeName))
+        if (request) {
+          request.onsuccess = () => {
+            result = request.result
+          }
+        }
+      } catch (error) {
+        // e.g. DataCloneError for values that cannot be stored
+        try {
+          transaction.abort()
+        } catch {
+          // already finished
+        }
+        fail(error)
+      }
+    })
+  }
+
   /**
    * Get operation by ID.
    */
   async get(key: string): Promise<Operation | undefined> {
-    if (!this.db) {
-      throw new Error('IndexedDB not initialized')
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction(this.storeName, 'readonly')
-      const store = transaction.objectStore(this.storeName)
-      const request = store.get(key)
-
-      request.onerror = () => reject(request.error)
-      request.onsuccess = () => resolve(request.result)
-    })
+    return this.run<Operation>('readonly', (store) => store.get(key))
   }
 
   /**
    * Get all operations.
    */
   async getAll(): Promise<Operation[]> {
-    if (!this.db) {
-      throw new Error('IndexedDB not initialized')
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction(this.storeName, 'readonly')
-      const store = transaction.objectStore(this.storeName)
-      const request = store.getAll()
-
-      request.onerror = () => reject(request.error)
-      request.onsuccess = () => resolve(request.result || [])
-    })
+    return (await this.run<Operation[]>('readonly', (store) => store.getAll())) ?? []
   }
 
   /**
    * Save single operation.
    */
   async set(_key: string, value: Operation): Promise<void> {
-    if (!this.db) {
-      throw new Error('IndexedDB not initialized')
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction(this.storeName, 'readwrite')
-      const store = transaction.objectStore(this.storeName)
-      const request = store.put(value)
-
-      request.onerror = () => reject(request.error)
-      request.onsuccess = () => resolve()
+    await this.run('readwrite', (store) => {
+      store.put(value)
     })
   }
 
   /**
-   * Save all operations (replace entire queue).
+   * Save all operations (replace entire queue) atomically.
    */
   async setAll(operations: Operation[]): Promise<void> {
-    if (!this.db) {
-      throw new Error('IndexedDB not initialized')
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction(this.storeName, 'readwrite')
-      const store = transaction.objectStore(this.storeName)
-
-      // Clear existing
-      const clearRequest = store.clear()
-
-      clearRequest.onsuccess = () => {
-        // Add all operations
-        let pending = operations.length
-        if (pending === 0) {
-          resolve()
-          return
-        }
-
-        let hasError = false
-
-        operations.forEach((op) => {
-          const putRequest = store.put(op)
-
-          putRequest.onerror = () => {
-            if (!hasError) {
-              hasError = true
-              reject(putRequest.error)
-            }
-          }
-
-          putRequest.onsuccess = () => {
-            pending--
-            if (pending === 0 && !hasError) {
-              resolve()
-            }
-          }
-        })
-      }
-
-      clearRequest.onerror = () => reject(clearRequest.error)
-
-      transaction.onerror = () => {
-        if (!transaction.error) return
-        reject(transaction.error)
+    await this.run('readwrite', (store) => {
+      store.clear()
+      for (const op of operations) {
+        store.put(op)
       }
     })
   }
@@ -203,17 +219,8 @@ export class IndexedDBStoragePlugin implements Plugin, StorageAdapter {
    * Remove operation by ID.
    */
   async remove(key: string): Promise<void> {
-    if (!this.db) {
-      throw new Error('IndexedDB not initialized')
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction(this.storeName, 'readwrite')
-      const store = transaction.objectStore(this.storeName)
-      const request = store.delete(key)
-
-      request.onerror = () => reject(request.error)
-      request.onsuccess = () => resolve()
+    await this.run('readwrite', (store) => {
+      store.delete(key)
     })
   }
 
@@ -221,17 +228,8 @@ export class IndexedDBStoragePlugin implements Plugin, StorageAdapter {
    * Clear all operations.
    */
   async clear(): Promise<void> {
-    if (!this.db) {
-      throw new Error('IndexedDB not initialized')
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction(this.storeName, 'readwrite')
-      const store = transaction.objectStore(this.storeName)
-      const request = store.clear()
-
-      request.onerror = () => reject(request.error)
-      request.onsuccess = () => resolve()
+    await this.run('readwrite', (store) => {
+      store.clear()
     })
   }
 
@@ -239,24 +237,16 @@ export class IndexedDBStoragePlugin implements Plugin, StorageAdapter {
    * Get count of operations.
    */
   async count(): Promise<number> {
-    if (!this.db) {
-      throw new Error('IndexedDB not initialized')
-    }
-
-    return new Promise((resolve, reject) => {
-      const transaction = this.db!.transaction(this.storeName, 'readonly')
-      const store = transaction.objectStore(this.storeName)
-      const request = store.count()
-
-      request.onerror = () => reject(request.error)
-      request.onsuccess = () => resolve(request.result)
-    })
+    return (await this.run<number>('readonly', (store) => store.count())) ?? 0
   }
 
   /**
    * Close database connection.
    */
   async close(): Promise<void> {
+    if (this.opening) {
+      await this.opening.catch(() => undefined)
+    }
     if (this.db) {
       this.db.close()
       this.db = null
@@ -267,8 +257,6 @@ export class IndexedDBStoragePlugin implements Plugin, StorageAdapter {
 /**
  * Create IndexedDB storage plugin instance.
  */
-export function indexedDBStorage(
-  options?: IndexedDBStorageOptions
-): IndexedDBStoragePlugin {
+export function indexedDBStorage(options?: IndexedDBStorageOptions): IndexedDBStoragePlugin {
   return new IndexedDBStoragePlugin(options)
 }

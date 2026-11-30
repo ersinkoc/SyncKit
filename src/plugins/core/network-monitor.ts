@@ -38,6 +38,41 @@ export interface NetworkMonitorOptions {
 }
 
 /**
+ * Read `navigator.onLine`, treating a missing value as online.
+ * Node.js >= 21, React Native and some embedded webviews expose `navigator`
+ * without an `onLine` boolean; only an explicit `false` means offline.
+ */
+export function readNavigatorOnline(): boolean {
+  if (typeof navigator === 'undefined' || navigator === null) {
+    return true
+  }
+  return (navigator as { onLine?: unknown }).onLine !== false
+}
+
+type TimerHandle = ReturnType<typeof setTimeout>
+
+interface NetworkInformationLike {
+  type?: ConnectionType
+  effectiveType?: EffectiveConnectionType
+}
+
+function getConnection(): NetworkInformationLike | undefined {
+  if (typeof navigator === 'undefined' || navigator === null) {
+    return undefined
+  }
+  const nav = navigator as {
+    connection?: NetworkInformationLike
+    mozConnection?: NetworkInformationLike
+    webkitConnection?: NetworkInformationLike
+  }
+  return nav.connection || nav.mozConnection || nav.webkitConnection
+}
+
+function hasWindowEvents(): boolean {
+  return typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+}
+
+/**
  * Network Monitor Plugin - detects online/offline status.
  * Core plugin (always loaded).
  */
@@ -47,9 +82,9 @@ export class NetworkMonitorPlugin implements Plugin {
   type = 'core' as const
 
   private kernel?: SyncKit
-  private isOnlineState: boolean = typeof navigator !== 'undefined' ? navigator.onLine : true
-  private pingTimer: number | null = null
-  private debounceTimer: number | null = null
+  private isOnlineState: boolean = readNavigatorOnline()
+  private pingTimer: ReturnType<typeof setInterval> | null = null
+  private debounceTimer: TimerHandle | null = null
   private statusHandlers: Set<(online: boolean) => void> = new Set()
   private options: NetworkMonitorOptions
 
@@ -65,9 +100,10 @@ export class NetworkMonitorPlugin implements Plugin {
 
   install(kernel: SyncKit): void {
     this.kernel = kernel
+    this.isOnlineState = readNavigatorOnline()
 
     // Listen to browser events
-    if (typeof window !== 'undefined') {
+    if (hasWindowEvents()) {
       window.addEventListener('online', this.handleOnline)
       window.addEventListener('offline', this.handleOffline)
     }
@@ -88,7 +124,7 @@ export class NetworkMonitorPlugin implements Plugin {
 
   uninstall(): void {
     // Remove event listeners
-    if (typeof window !== 'undefined') {
+    if (hasWindowEvents()) {
       window.removeEventListener('online', this.handleOnline)
       window.removeEventListener('offline', this.handleOffline)
     }
@@ -106,6 +142,7 @@ export class NetworkMonitorPlugin implements Plugin {
 
     // Clear handlers
     this.statusHandlers.clear()
+    this.kernel = undefined
   }
 
   /**
@@ -148,7 +185,10 @@ export class NetworkMonitorPlugin implements Plugin {
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer)
     }
-    this.debounceTimer = window.setTimeout(fn, 300)
+    this.debounceTimer = setTimeout(() => {
+      this.debounceTimer = null
+      fn()
+    }, 300)
   }
 
   /**
@@ -160,18 +200,15 @@ export class NetworkMonitorPlugin implements Plugin {
       return
     }
 
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), this.options.pingTimeout)
     try {
-      const controller = new AbortController()
-      const timeout = setTimeout(() => controller.abort(), this.options.pingTimeout)
-
       await fetch(this.options.pingUrl, {
         method: 'HEAD',
         signal: controller.signal,
         cache: 'no-cache',
         mode: 'no-cors', // Allow cross-origin ping
       })
-
-      clearTimeout(timeout)
 
       // If we get here without error, we're online
       if (this.isOnlineState !== true) {
@@ -181,7 +218,7 @@ export class NetworkMonitorPlugin implements Plugin {
           this.kernel.emit({ type: 'online', timestamp: Date.now() })
         }
       }
-    } catch (error) {
+    } catch {
       // Network error = offline
       if (this.isOnlineState !== false) {
         this.isOnlineState = false
@@ -190,6 +227,8 @@ export class NetworkMonitorPlugin implements Plugin {
           this.kernel.emit({ type: 'offline', timestamp: Date.now() })
         }
       }
+    } finally {
+      clearTimeout(timeout)
     }
   }
 
@@ -202,12 +241,12 @@ export class NetworkMonitorPlugin implements Plugin {
       return
     }
 
-    this.pingTimer = window.setInterval(() => {
-      this.pingCheck()
+    this.pingTimer = setInterval(() => {
+      void this.pingCheck()
     }, this.options.pingInterval)
 
     // Do initial ping check
-    this.pingCheck()
+    void this.pingCheck()
   }
 
   /**
@@ -215,12 +254,7 @@ export class NetworkMonitorPlugin implements Plugin {
    * @private
    */
   private getConnectionType(): ConnectionType | null {
-    if (typeof navigator === 'undefined') {
-      return null
-    }
-
-    const connection = (navigator as any).connection || (navigator as any).mozConnection || (navigator as any).webkitConnection
-    return connection?.type || null
+    return getConnection()?.type || null
   }
 
   /**
@@ -228,12 +262,7 @@ export class NetworkMonitorPlugin implements Plugin {
    * @private
    */
   private getEffectiveType(): EffectiveConnectionType | null {
-    if (typeof navigator === 'undefined') {
-      return null
-    }
-
-    const connection = (navigator as any).connection || (navigator as any).mozConnection || (navigator as any).webkitConnection
-    return connection?.effectiveType || null
+    return getConnection()?.effectiveType || null
   }
 
   /**

@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-30
+
+### Fixed
+
+- Sync order now follows the documented priority queue (critical > high > normal > low, FIFO within a priority); 1.0.0 synced in insertion order. Replay order is preserved across reloads, including operations created in the same millisecond.
+- Operations pushed while a sync was in flight were skipped until the next trigger; the running sync now picks them up. Concurrent `sync()` calls share one run and return its results (1.0.0 returned `[]`).
+- An operation could be sent twice in parallel (`retry()` + `retry()` / scheduled retry + `retryAll()`); executions per operation are now single-flight.
+- Operations with `onSuccess` / `onError` callbacks (as in the README quick start) made every IndexedDB write fail (`DataCloneError`), so the whole queue was not persisted. Callbacks are now kept in memory only.
+- An operation that was mid-request when the page closed was restored as `syncing` and never sent again; it is now replayed. Scheduled retries resume after a reload.
+- `destroy()` always rejected ("IndexedDB storage plugin not registered") and left storage open; it now resolves, waits for pending writes and closes storage.
+- `storage: 'localstorage'` rejected on `init()`; it now works.
+- Conflict resolution was never invoked (HTTP 409 was a plain failure, `onConflict` / `conflict` events never fired). Detection and all five strategies are now wired into the sync flow; see the README for the executor contract.
+- `status-change` was never emitted, so the React provider and `useSync().isPaused` did not update when an operation failed or the queue was paused.
+- Automatic retries ran while offline or paused, burning all attempts; they now wait for the next sync. Error classification no longer matches substrings (`"timed out after 4000ms"` was treated as HTTP 400); a structured `status` is used when present (4xx except 408/429 are not retried). The first retry waits `baseDelay` (1.0.0 waited twice that), and `fibonacci` backoff now yields 1, 1, 2, 3, 5 × `baseDelay` as documented.
+- `navigator.onLine` being undefined (Node.js >= 21, React Native, some webviews) made SyncKit consider itself offline forever; only an explicit `false` means offline now.
+- Retry, batching, sync-UI, analytics and interval timers used `window.setTimeout`, failing outside a browser window (workers, Node.js).
+- Batching plugin: without `batchExecutor` it re-batched forever and never sent anything; with one, operations stayed queued as `cancelled` after success. Batches now go through the normal per-operation success/failure/retry handling.
+- Encryption and compression plugins never transformed stored data (their `beforeQueue` hook did not exist), so "encrypted" queues were stored in plaintext. Payloads are now encrypted/compressed at rest and decoded on load; a wrong key makes `init()` reject instead of losing data.
+- `@oxog/synckit/sw` exported only placeholder functions; the service worker helpers (`setupSWHandlers`, `createDefaultSyncHandler`, `processSyncQueue`, registration helpers, template) are now exported. A failing background sync now rejects so the browser retries it, the default handler can target `synckit-<name>` databases, keeps failed operations, and defers to an open page to avoid duplicate submissions. Generated service workers embed option values safely.
+- Vue `useSyncOperation` and Svelte `createOperationStore` returned an array instead of the operation.
+- React `SyncKitProvider` created a new instance (with window listeners) on every render and broke under StrictMode; plugins are now registered before the queue loads.
+- Analytics `networkUptime` counted offline time as online; analytics and sync-ui no longer leak event subscriptions after being unregistered.
+- `background-sync` and the SSR paths of the Vue/Svelte adapters no longer access `navigator` / `window` when absent.
+- Typecheck and lint errors in the source.
+
+### Added
+
+- `requeue(operationId)` and `resolveConflict(operationId, resolution)` on the instance.
+- `storage: 'memory'` and `memoryStorage()`; `SyncKitKernel` and `VERSION` exports.
+- `storage-error` event; `batch-start` / `batch-complete` events from batching.
+- Plugin hooks `beforeExecute`, `beforePersist`, `afterLoad`, `groupForSync`, `executeBatch`, `syncDelay`; `beforeRetry` is now called.
+- `Operation.seq` and `Operation.nextRetryAt`.
+- React provider `fallback` and `onError` props; Svelte store `ready`, `sync`, `resolveConflict`, `destroy`; Vue `useSync().sync` / `resolveConflict`.
+- Test suite (167 tests, ~99% line coverage, enforced thresholds) and a packaged-archive check (`npm run test:package`).
+
+### Changed
+
+- A pushed operation with an `id` that is already queued is not queued again (idempotency key).
+- `beforePush` hooks must be synchronous (an async hook used to corrupt the operation; it now throws).
+- `register()` / `unregister()` are typed as returning `Promise<void>`.
+- `sync-ui` is documented as headless state (it never rendered a panel).
+- Packaging: per-condition type declarations (`.d.ts` for import, `.d.cts` for require), `./package.json` export, repository URLs fixed; CI on Node 18–24 and a manual npm publish workflow.
+
 ## [1.0.0] - 2025-01-XX
 
 ### Added
@@ -71,5 +114,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Zero runtime dependencies
 - Peer dependencies: React >= 17, Vue >= 3, Svelte >= 3 (all optional)
 
-[Unreleased]: https://github.com/ersinkoc/synckit/compare/v1.0.0...HEAD
-[1.0.0]: https://github.com/ersinkoc/synckit/releases/tag/v1.0.0
+[Unreleased]: https://github.com/ersinkoc/SyncKit/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/ersinkoc/SyncKit/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/ersinkoc/SyncKit/releases/tag/v1.0.0

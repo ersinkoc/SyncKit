@@ -5,13 +5,52 @@
  * @module adapters/vue
  */
 
-import { ref, computed, onMounted, onUnmounted, inject, type App, type InjectionKey, type Ref, type ComputedRef } from 'vue'
-import { createSyncKit as createSyncKitCore, type SyncKit, type SyncKitConfig, type Operation, type OperationInput, type Unsubscribe, type PushResult } from '../../index'
+import {
+  ref,
+  computed,
+  watch,
+  onMounted,
+  onUnmounted,
+  inject,
+  getCurrentInstance,
+  type App,
+  type InjectionKey,
+  type Ref,
+  type ComputedRef,
+} from 'vue'
+import {
+  createSyncKit as createSyncKitCore,
+  type SyncKit,
+  type SyncKitConfig,
+  type Operation,
+  type OperationInput,
+  type Unsubscribe,
+  type PushResult,
+  type ConflictResolution,
+} from '../../index'
+import type { QueueManagerAPI } from '../../plugins/core/queue-manager'
+import type { NetworkMonitorAPI } from '../../plugins/core/network-monitor'
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- the injected instance is shared by all payload types
+type AnySyncKit = SyncKit<any, any>
+
+function queueApi(kernel: AnySyncKit): QueueManagerAPI | undefined {
+  return kernel.getPlugin('queue-manager')?.api as QueueManagerAPI | undefined
+}
+
+function navigatorOnline(): boolean {
+  return typeof navigator === 'undefined' || navigator === null
+    ? true
+    : (navigator as { onLine?: unknown }).onLine !== false
+}
+
+/** Events after which queue-derived state must be refreshed. */
+const QUEUE_EVENTS = ['queue-change', 'status-change', 'push', 'remove', 'clear'] as const
 
 /**
  * Injection key for SyncKit instance.
  */
-export const SyncKitKey: InjectionKey<SyncKit<any, any>> = Symbol('SyncKit')
+export const SyncKitKey: InjectionKey<AnySyncKit> = Symbol('SyncKit')
 
 /**
  * Vue plugin options.
@@ -41,7 +80,7 @@ export function createSyncKit<TPayload = unknown, TResult = unknown>(options: Sy
       }
 
       // Provide kernel to all components
-      app.provide(SyncKitKey, kernel as SyncKit<any, any>)
+      app.provide(SyncKitKey, kernel as AnySyncKit)
 
       // Clean up on unmount
       app.config.globalProperties.$synckit = kernel
@@ -69,7 +108,15 @@ export function useSync<TPayload = unknown, TResult = unknown>() {
     throw new Error('SyncKit not provided. Did you install the plugin?')
   }
 
-  const isPaused = ref(false)
+  const isPaused = ref(kernel.isPaused())
+  const offPause = kernel.on('pause', () => (isPaused.value = true))
+  const offResume = kernel.on('resume', () => (isPaused.value = false))
+  if (getCurrentInstance()) {
+    onUnmounted(() => {
+      offPause()
+      offResume()
+    })
+  }
 
   /**
    * Push an operation to the sync queue.
@@ -111,7 +158,6 @@ export function useSync<TPayload = unknown, TResult = unknown>() {
    */
   const pause = (): void => {
     kernel.pause()
-    isPaused.value = true
   }
 
   /**
@@ -119,8 +165,18 @@ export function useSync<TPayload = unknown, TResult = unknown>() {
    */
   const resume = (): void => {
     kernel.resume()
-    isPaused.value = false
   }
+
+  /**
+   * Sync pending operations now.
+   */
+  const sync = () => (kernel as SyncKit<TPayload, TResult>).sync()
+
+  /**
+   * Resolve a conflict waiting for a manual decision.
+   */
+  const resolveConflict = (operationId: string, resolution: ConflictResolution<TPayload>) =>
+    (kernel as SyncKit<TPayload, TResult>).resolveConflict(operationId, resolution)
 
   return {
     kernel,
@@ -129,6 +185,8 @@ export function useSync<TPayload = unknown, TResult = unknown>() {
     clear,
     retry,
     retryAll,
+    sync,
+    resolveConflict,
     pause,
     resume,
     isPaused,
@@ -151,16 +209,13 @@ export function useSyncStatus() {
   const total = ref(0)
 
   const updateStatus = () => {
-    const queueManager = kernel.getPlugin('queue-manager')
-
-    if (queueManager) {
-      const api = queueManager.api as any
-      if (api) {
-        pending.value = api.getByStatus('pending').length
-        syncing.value = api.getByStatus('syncing').length
-        failed.value = api.getByStatus('failed').length
-        total.value = api.count()
-      }
+    const api = queueApi(kernel)
+    if (api) {
+      const counts = api.countByStatus()
+      pending.value = counts.pending
+      syncing.value = counts.syncing
+      failed.value = counts.failed
+      total.value = api.count()
     }
   }
 
@@ -173,14 +228,7 @@ export function useSyncStatus() {
     updateStatus()
 
     // Subscribe to events
-    unsubscribers = [
-      kernel.on('push', updateStatus),
-      kernel.on('sync-start', updateStatus),
-      kernel.on('sync-success', updateStatus),
-      kernel.on('sync-error', updateStatus),
-      kernel.on('remove', updateStatus),
-      kernel.on('clear', updateStatus),
-    ]
+    unsubscribers = QUEUE_EVENTS.map((type) => kernel.on(type, updateStatus))
   })
 
   onUnmounted(() => {
@@ -215,13 +263,9 @@ export function useSyncQueue(): {
   const operations = ref<Operation[]>([])
 
   const updateOperations = () => {
-    const queueManager = kernel.getPlugin('queue-manager')
-
-    if (queueManager) {
-      const api = queueManager.api as any
-      if (api) {
-        operations.value = api.getAll()
-      }
+    const api = queueApi(kernel)
+    if (api) {
+      operations.value = api.getAll()
     }
   }
 
@@ -241,14 +285,7 @@ export function useSyncQueue(): {
     updateOperations()
 
     // Subscribe to events
-    unsubscribers = [
-      kernel.on('push', updateOperations),
-      kernel.on('sync-start', updateOperations),
-      kernel.on('sync-success', updateOperations),
-      kernel.on('sync-error', updateOperations),
-      kernel.on('remove', updateOperations),
-      kernel.on('clear', updateOperations),
-    ]
+    unsubscribers = QUEUE_EVENTS.map((type) => kernel.on(type, updateOperations))
   })
 
   onUnmounted(() => {
@@ -273,22 +310,16 @@ export function useOnline() {
     throw new Error('SyncKit not provided. Did you install the plugin?')
   }
 
-  const isOnline = ref(navigator.onLine)
+  const isOnline = ref(navigatorOnline())
   const networkType = ref<string | null>(null)
   const effectiveType = ref<string | null>(null)
 
   const updateNetworkInfo = () => {
-    const networkMonitor = kernel.getPlugin('network-monitor')
-
-    if (networkMonitor) {
-      const api = networkMonitor.api as any
-      if (api) {
-        isOnline.value = api.isOnline()
-        networkType.value = api.getConnectionType()
-        effectiveType.value = api.getEffectiveType()
-      }
-    } else {
-      isOnline.value = navigator.onLine
+    const api = kernel.getPlugin('network-monitor')?.api as NetworkMonitorAPI | undefined
+    isOnline.value = kernel.isOnline()
+    if (api) {
+      networkType.value = api.getConnectionType()
+      effectiveType.value = api.getEffectiveType()
     }
   }
 
@@ -299,14 +330,8 @@ export function useOnline() {
 
     // Subscribe to events
     unsubscribers = [
-      kernel.on('online', () => {
-        isOnline.value = true
-        updateNetworkInfo()
-      }),
-      kernel.on('offline', () => {
-        isOnline.value = false
-        updateNetworkInfo()
-      }),
+      kernel.on('online', updateNetworkInfo),
+      kernel.on('offline', updateNetworkInfo),
     ]
   })
 
@@ -344,14 +369,8 @@ export function useSyncOperation(operationId: Ref<string | null> | string) {
       return
     }
 
-    const queueManager = kernel.getPlugin('queue-manager')
-
-    if (queueManager) {
-      const api = queueManager.api as any
-      if (api) {
-        operation.value = api.find((op: Operation) => op.id === id) || null
-      }
-    }
+    // getById returns the operation itself (find() returns an array)
+    operation.value = queueApi(kernel)?.getById(id) ?? null
   }
 
   let unsubscribers: Unsubscribe[] = []
@@ -360,13 +379,10 @@ export function useSyncOperation(operationId: Ref<string | null> | string) {
     updateOperation()
 
     // Subscribe to events
-    unsubscribers = [
-      kernel.on('push', updateOperation),
-      kernel.on('sync-start', updateOperation),
-      kernel.on('sync-success', updateOperation),
-      kernel.on('sync-error', updateOperation),
-      kernel.on('remove', updateOperation),
-    ]
+    unsubscribers = QUEUE_EVENTS.map((type) => kernel.on(type, updateOperation))
+    if (typeof operationId !== 'string') {
+      unsubscribers.push(watch(operationId, updateOperation))
+    }
   })
 
   onUnmounted(() => {

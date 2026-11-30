@@ -1,5 +1,5 @@
 import { useContext } from 'react'
-import type { OperationInput, PushResult, SyncResult } from '../../types'
+import type { ConflictResolution, OperationInput, PushResult, SyncResult } from '../../types'
 import { SyncKitContext } from './context'
 
 /**
@@ -10,6 +10,8 @@ export interface UseSyncReturn {
   remove: (operationId: string) => boolean
   retry: (operationId: string) => Promise<SyncResult>
   retryAll: () => Promise<SyncResult[]>
+  requeue: (operationId: string) => boolean
+  resolveConflict: (operationId: string, resolution: ConflictResolution) => boolean
   pause: () => void
   resume: () => void
   clear: () => void
@@ -56,19 +58,21 @@ export function useSync(): UseSyncReturn {
     throw new Error('useSync must be used within SyncKitProvider')
   }
 
-  const { instance, isOnline } = context
+  const { instance, isOnline, status } = context
 
   return {
     push: instance.push.bind(instance),
     remove: instance.remove.bind(instance),
     retry: instance.retry.bind(instance),
     retryAll: instance.retryAll.bind(instance),
+    requeue: instance.requeue.bind(instance),
+    resolveConflict: instance.resolveConflict.bind(instance),
     pause: instance.pause.bind(instance),
     resume: instance.resume.bind(instance),
     clear: instance.clear.bind(instance),
     sync: instance.sync.bind(instance),
     batch: instance.batch.bind(instance),
     isOnline,
-    isPaused: instance.isPaused(),
+    isPaused: status.isPaused,
   }
 }

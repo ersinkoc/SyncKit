@@ -136,6 +136,14 @@ function CreatePost() {
 
 ### Vue
 
+```ts
+// main.ts
+import { createApp } from 'vue'
+import { createSyncKit } from '@oxog/synckit/vue'
+
+createApp(App).use(createSyncKit({ name: 'my-app', storage: 'indexeddb', executor })).mount('#app')
+```
+
 ```vue
 <script setup>
 import { useSync, useSyncStatus } from '@oxog/synckit/vue'
@@ -165,10 +173,16 @@ const handleSubmit = (data) => {
 
 ```svelte
 <script>
-  import { syncStore, statusStore, onlineStore } from '@oxog/synckit/svelte'
+  import { onDestroy } from 'svelte'
+  import { createSyncStore, createStatusStore, createOnlineStore } from '@oxog/synckit/svelte'
+
+  const sync = createSyncStore({ name: 'my-app', storage: 'indexeddb', executor })
+  const status = createStatusStore(sync.kernel)
+  const online = createOnlineStore(sync.kernel)
+  onDestroy(() => sync.destroy())
 
   function handleSubmit(data) {
-    $syncStore.push({
+    sync.push({
       resource: 'posts',
       method: 'POST',
       payload: data
@@ -176,12 +190,12 @@ const handleSubmit = (data) => {
   }
 </script>
 
-{#if !$onlineStore}
+{#if !$online.isOnline}
   <span>Offline</span>
 {/if}
 
-{#if $statusStore.pending > 0}
-  <span>{$statusStore.pending} pending</span>
+{#if $status.pending > 0}
+  <span>{$status.pending} pending</span>
 {/if}
 
 <form on:submit|preventDefault={handleSubmit}>...</form>
@@ -191,17 +205,43 @@ const handleSubmit = (data) => {
 
 ### Offline-First Architecture
 
-SyncKit queues all operations and syncs them when online. The queue is persisted to IndexedDB, so operations survive page reloads and browser restarts.
+SyncKit queues all operations and syncs them when online. The queue is persisted to IndexedDB, so operations survive page reloads and browser restarts. After a reload the queue is replayed in its original order (priority, then FIFO); an operation that was mid-request when the page closed is sent again, and scheduled retries resume.
+
+Storage options: `'indexeddb'` (default), `'localstorage'`, `'memory'` (nothing persisted; useful for SSR and tests) or any object implementing `StorageAdapter`. Storage failures (e.g. quota exceeded) are reported with a `storage-error` event.
+
+Only one sync runs at a time and an operation is never sent twice concurrently. Pass your own `id` to make `push()` idempotent: pushing an id that is already queued returns the queued operation.
+
+SyncKit can be imported during server-side rendering; it touches `window`, `navigator` and `indexedDB` only when an instance is initialized.
 
 ### Conflict Resolution
 
-When the server rejects an operation due to a conflict (HTTP 409), SyncKit can resolve it automatically using one of these strategies:
+When the server rejects an operation due to a conflict, SyncKit resolves it with one of these strategies:
 
-- **last-write-wins**: Compare timestamps, newer wins
+- **last-write-wins** (default): compare the server data's `updatedAt` (or `updated_at`, `modifiedAt`, `timestamp`) with the time the operation was created; the server wins when its timestamp is unknown
 - **server-wins**: Always accept server data
 - **client-wins**: Always keep client data
-- **manual**: Wait for user decision
-- **custom**: Use your own resolution logic
+- **manual**: Wait for user decision (`sync.resolveConflict(operationId, resolution)`)
+- **custom**: Use your own resolution logic (`onConflict`; passing `onConflict` alone selects this strategy)
+
+A conflict is reported by the executor throwing an error (or returning a value) with `status: 409` (also `statusCode` or `response.status`), carrying the server's version in `data` (or `serverData` / `body`). A result whose `version` / `etag` differs from `operation.metadata.version` / `etag` also counts as a conflict.
+
+- `'server'` finishes the operation; `onSuccess` and the result receive the server data.
+- `'client'` and `{ merged }` re-send the operation once (with the merged payload). The executor can see this in `operation.metadata.conflict.resolution` (`'client'` or `'merged'`) and force the write; if the server still reports a conflict, the operation fails.
+- With `'manual'`, the operation gets status `'conflict'` and a `conflict` event; it stays queued (also across reloads) until resolved.
+
+```typescript
+executor: async (op) => {
+  const res = await fetch(`/api/${op.resource}`, {
+    method: op.method,
+    headers: op.metadata.conflict ? { 'If-Match': '*' } : {},
+    body: JSON.stringify(op.payload)
+  })
+  if (!res.ok) {
+    throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status, data: await res.json() })
+  }
+  return res.json()
+}
+```
 
 ### Optimistic Updates
 
@@ -232,7 +272,7 @@ sync.push({
 
 ### Automatic Retry
 
-Failed operations are retried automatically with configurable backoff:
+Failed operations are retried automatically with configurable backoff. Errors with an HTTP `status` of 4xx (except 408 and 429) are not retried; 5xx and network errors are. Retries never run while offline or paused: the operation waits and is sent by the next sync. `onError` is called for every failed attempt.
 
 ```typescript
 createSyncKit({
@@ -262,27 +302,35 @@ SyncKit uses a micro-kernel architecture where all features are plugins.
 
 ```typescript
 import {
-  localStorageAdapter,
-  batching,
-  compression,
-  encryption,
-  backgroundSync,
-  syncUI,
-  analytics
+  localStoragePlugin,
+  batchingPlugin,
+  compressionPlugin,
+  encryptionPlugin,
+  backgroundSyncPlugin,
+  syncUIPlugin,
+  analyticsPlugin
 } from '@oxog/synckit/plugins'
 
 const sync = createSyncKit({
-  storage: localStorageAdapter({ key: 'my-queue' }),
+  name: 'my-app',
+  executor,
+  storage: localStoragePlugin({ storageKey: 'my-queue' }),
   plugins: [
-    batching({ maxBatchSize: 10 }),
-    compression({ threshold: 1024 }),
-    encryption({ key: 'secret' }),
-    backgroundSync({ tag: 'sync' }),
-    syncUI({ position: 'bottom-right' }),
-    analytics({ onReport: sendToAnalytics })
+    batchingPlugin({ maxBatchSize: 10, batchExecutor: (ops) => postBatch(ops) }),
+    compressionPlugin({ threshold: 1024 }),
+    encryptionPlugin({ key: 'passphrase', salt: 'my-app-salt' }),
+    backgroundSyncPlugin({ swRegistration: await navigator.serviceWorker.ready }),
+    syncUIPlugin({ showErrors: true }),
+    analyticsPlugin({ onEvent: sendToAnalytics })
   ]
 })
 ```
+
+- **batchingPlugin**: groups pending operations (per resource, up to `maxBatchSize`) and sends each group through `batchExecutor`, which resolves with one result per operation (an `Error` marks that operation failed). `batchWindow` delays the automatic sync after `push()` to collect operations.
+- **compressionPlugin** / **encryptionPlugin**: compress (gzip/deflate via `CompressionStream`) or encrypt (AES-GCM, PBKDF2-derived key) payloads at rest; `compressNetwork` / `encryptNetwork` also transform the copy given to the executor. Only `payload` is encrypted. Register them through `plugins` so stored data is decoded on `init()`; a wrong key makes `init()` reject instead of discarding data.
+- **backgroundSyncPlugin**: registers a Background Sync tag when you push offline or an attempt fails; pair it with `setupSWHandlers()` + `createDefaultSyncHandler()` from `@oxog/synckit/sw` in your service worker (which defers to an open page to avoid duplicate submissions).
+- **syncUIPlugin**: headless UI state (progress, notifications) to bind to your own components; it does not render anything.
+- **analyticsPlugin**: counters, success rate, average sync time and network uptime.
 
 ## API Reference
 
@@ -298,6 +346,8 @@ See the [full API documentation](https://synckit.oxog.dev/docs/api).
 - `sync()` - Force sync immediately
 - `retry(operationId)` - Retry specific operation
 - `retryAll()` - Retry all failed operations
+- `requeue(operationId)` - Move a failed/cancelled/conflict operation back to pending
+- `resolveConflict(operationId, resolution)` - Resolve a manual conflict
 - `pause()` - Pause queue processing
 - `resume()` - Resume queue processing
 - `getQueue()` - Get all operations
@@ -314,15 +364,16 @@ See the [full API documentation](https://synckit.oxog.dev/docs/api).
 - `retry` - Retry scheduled
 - `queue-change` - Queue modified
 - `status-change` - Status updated
+- `batch-start` / `batch-complete` - Batch lifecycle (batching plugin)
+- `storage-error` - Persisting the queue failed
 
 ## Examples
 
 See the [examples directory](./examples) for complete working examples:
 
-- [Vanilla JS](./examples/vanilla)
-- [React Todo App](./examples/react/todo-app)
-- [Vue Form App](./examples/vue/form-app)
-- [Svelte Blog App](./examples/svelte/blog-app)
+- [Vanilla JS Todo](./examples/vanilla-todo)
+- [React Todo App](./examples/react-todo)
+- [Service Worker](./examples/service-worker)
 
 ## Documentation
 
@@ -343,7 +394,7 @@ Full documentation available at [https://synckit.oxog.dev](https://synckit.oxog.
 - Edge >= 87
 
 Requires:
-- IndexedDB (or localStorage fallback)
+- IndexedDB (or `storage: 'localstorage'` / `'memory'` / a custom adapter)
 - Promises
 - ES6+ features
 
@@ -357,7 +408,7 @@ MIT © Ersin KOÇ
 
 ## Links
 
-- [GitHub Repository](https://github.com/ersinkoc/synckit)
+- [GitHub Repository](https://github.com/ersinkoc/SyncKit)
 - [NPM Package](https://www.npmjs.com/package/@oxog/synckit)
 - [Documentation](https://synckit.oxog.dev)
-- [Issue Tracker](https://github.com/ersinkoc/synckit/issues)
+- [Issue Tracker](https://github.com/ersinkoc/SyncKit/issues)

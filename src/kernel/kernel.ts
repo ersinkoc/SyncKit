@@ -7,21 +7,34 @@ import type {
   QueueStatus,
   SyncResult,
   Plugin,
+  PluginHooks,
   PluginInfo,
   EventType,
   EventHandler,
   Unsubscribe,
   KernelEvent,
   StorageAdapter,
+  ConflictData,
+  ConflictResolution,
+  Priority,
 } from '../types'
 import { EventBus } from './event-bus'
 import { PluginRegistry } from './plugin-registry'
 import { generateId } from '../utils/uid'
+import type { QueueManagerAPI } from '../plugins/core/queue-manager'
+import type { NetworkMonitorAPI } from '../plugins/core/network-monitor'
+import type { RetryEngineAPI } from '../plugins/core/retry-engine'
+import {
+  extractServerData,
+  extractServerTimestamp,
+  type ConflictResolverAPI,
+} from '../plugins/core/conflict-resolver'
 
 /**
  * Default kernel options.
  */
 const DEFAULT_OPTIONS: Partial<KernelOptions> = {
+  storage: 'indexeddb',
   conflictStrategy: 'last-write-wins',
   autoSync: true,
   syncInterval: 0,
@@ -35,6 +48,50 @@ const DEFAULT_OPTIONS: Partial<KernelOptions> = {
   },
 }
 
+const PRIORITIES: readonly Priority[] = ['critical', 'high', 'normal', 'low']
+
+/** Safety valve: attempts of one operation within a single sync run. */
+const MAX_ATTEMPTS_PER_RUN = 10
+
+/** Built-in storage type → plugin name. */
+const STORAGE_PLUGINS: Record<string, string> = {
+  indexeddb: 'storage-indexeddb',
+  localstorage: 'storage-localstorage',
+  memory: 'storage-memory',
+}
+
+interface Callbacks {
+  onSuccess?: (result: unknown) => void
+  onError?: (error: Error) => void
+}
+
+type Outcome = { ok: true; value: unknown } | { ok: false; error: Error }
+
+/** Conflict bookkeeping stored on `operation.metadata.conflict`. */
+interface ConflictMeta {
+  resolution: 'client' | 'merged' | null
+  serverData: unknown
+}
+
+function toError(error: unknown): Error {
+  if (error instanceof Error) return error
+  const wrapped = new Error(typeof error === 'string' ? error : 'Non-error value thrown')
+  ;(wrapped as Error & { cause?: unknown }).cause = error
+  return wrapped
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === 'object' || typeof value === 'function') &&
+    typeof (value as { then?: unknown }).then === 'function'
+  )
+}
+
+function copyOperation<T>(op: Operation<T>): Operation<T> {
+  return { ...op, metadata: { ...op.metadata } }
+}
+
 /**
  * SyncKit Kernel - micro-kernel implementation.
  * Coordinates plugins and delegates most work to them.
@@ -46,158 +103,298 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
   private pluginRegistry: PluginRegistry
   private options: KernelOptions<TPayload, TResult>
   private initialized: boolean = false
+  private initializing: Promise<void> | null = null
+  private destroyed: boolean = false
   private paused: boolean = false
   private online: boolean = true
-  private syncIntervalTimer: number | null = null
+  private syncIntervalTimer: ReturnType<typeof setInterval> | null = null
+  private autoSyncTimer: ReturnType<typeof setTimeout> | null = null
   private currentlyProcessing: boolean = false
+  private syncPromise: Promise<SyncResult<TResult>[]> | null = null
+  private inFlight: Map<string, Promise<SyncResult<TResult>>> = new Map()
+  private callbacks: Map<string, Callbacks> = new Map()
+  private storage: StorageAdapter | null = null
+  private persistChain: Promise<void> = Promise.resolve()
+  private seqCounter = 0
+  private lastStatus: QueueStatus | null = null
+  private internalUnsubscribes: Unsubscribe[] = []
 
   constructor(options: KernelOptions<TPayload, TResult>) {
     this.options = this.mergeOptions(options)
     this.eventBus = new EventBus()
-    this.pluginRegistry = new PluginRegistry(this)
+    this.pluginRegistry = new PluginRegistry(this as unknown as SyncKit)
   }
 
   // ===== Lifecycle =====
 
   async init(): Promise<void> {
+    if (this.destroyed) {
+      throw new Error('Kernel has been destroyed; create a new instance')
+    }
     if (this.initialized) {
       throw new Error('Kernel already initialized')
     }
+    if (this.initializing) {
+      throw new Error('Kernel initialization already in progress')
+    }
+    this.initializing = this.doInit()
+    try {
+      await this.initializing
+    } finally {
+      this.initializing = null
+    }
+  }
 
-    // Register core plugins first (they'll be auto-registered by factory)
-    // Then register user plugins
+  private async doInit(): Promise<void> {
+    // Register user plugins (skipping ones already registered, so a failed init can be retried)
     if (this.options.plugins) {
       for (const plugin of this.options.plugins) {
-        await this.register(plugin)
+        if (this.pluginRegistry.getPlugin(plugin.name) !== plugin) {
+          await this.register(plugin)
+        }
       }
     }
 
     // Load queue from storage
-    const storage = await this.getStorageAdapter()
+    const storage = this.resolveStorageAdapter()
     await storage.init()
+    const stored = await storage.getAll()
+    const operations = await this.restoreOperations(Array.isArray(stored) ? stored : [])
+    this.storage = storage
 
-    const operations = await storage.getAll()
-    const queueManager = this.getQueueManagerPlugin()
-
-    // Restore operations to queue
+    const queueManager = this.getQueueManager()
+    let normalized = false
     for (const op of operations) {
-      queueManager.api.enqueue(op)
+      if (op.status === 'syncing') {
+        // The page was closed mid-request: the outcome is unknown, so replay it.
+        op.status = 'pending'
+        normalized = true
+      }
+      if (op.status === 'success') {
+        // Completed but not yet removed when the page closed
+        normalized = true
+        continue
+      }
+      queueManager.enqueue(op)
+    }
+
+    // Resume retries that were scheduled before the reload
+    const retryEngine = this.getPluginApi<RetryEngineAPI>('retry-engine')
+    if (retryEngine) {
+      const now = Date.now()
+      for (const op of queueManager.getByStatus('failed')) {
+        if (typeof op.nextRetryAt === 'number') {
+          retryEngine.scheduleRetry(op, Math.max(0, op.nextRetryAt - now))
+        }
+      }
     }
 
     // Set up network monitoring
-    const networkMonitor = this.getNetworkMonitorPlugin()
-    this.online = networkMonitor.api.isOnline()
+    const networkMonitor = this.getPluginApi<NetworkMonitorAPI>('network-monitor')
+    this.online = networkMonitor ? networkMonitor.isOnline() !== false : true
 
     // Subscribe to network events
-    this.on('online', () => {
-      this.online = true
-      if (this.options.autoSync && !this.paused) {
-        this.sync()
-      }
-    })
-
-    this.on('offline', () => {
-      this.online = false
-    })
+    this.internalUnsubscribes.push(
+      this.on('online', () => {
+        this.online = true
+        this.emitStatusChange()
+        if (this.options.autoSync && !this.paused) {
+          this.requestSync()
+        }
+      }),
+      this.on('offline', () => {
+        this.online = false
+        this.emitStatusChange()
+      }),
+      this.on('queue-change', () => this.emitStatusChange())
+    )
 
     // Start sync interval if configured
     if (this.options.syncInterval && this.options.syncInterval > 0) {
-      this.syncIntervalTimer = window.setInterval(() => {
+      this.syncIntervalTimer = setInterval(() => {
         if (this.online && !this.paused) {
-          this.sync()
+          this.requestSync()
         }
       }, this.options.syncInterval)
     }
 
     this.initialized = true
 
+    if (normalized) {
+      void this.persistQueue()
+    }
+    this.emitStatusChange()
+
     // Auto-sync if online
     if (this.online && this.options.autoSync) {
-      this.sync()
+      this.requestSync()
     }
   }
 
+  /**
+   * Decode persisted operations (afterLoad hooks) and restore their replay order.
+   * @private
+   */
+  private async restoreOperations(stored: Operation[]): Promise<Operation<TPayload>[]> {
+    const hooks = this.collectHooks('afterLoad').reverse()
+    const restored: Operation<TPayload>[] = []
+    for (const raw of stored) {
+      if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string') continue
+      let op = copyOperation(raw as Operation<TPayload>)
+      for (const hook of hooks) {
+        op = (await hook(op as Operation)) as Operation<TPayload>
+      }
+      if (!PRIORITIES.includes(op.priority)) op.priority = 'normal'
+      restored.push(op)
+    }
+
+    // Replay order: persisted sequence; legacy records fall back to creation time.
+    const indexed = restored.map((op, index) => ({ op, index }))
+    indexed.sort((a, b) => {
+      const sa = typeof a.op.seq === 'number' ? a.op.seq : Number.POSITIVE_INFINITY
+      const sb = typeof b.op.seq === 'number' ? b.op.seq : Number.POSITIVE_INFINITY
+      if (sa !== sb) return sa - sb
+      return (a.op.createdAt ?? 0) - (b.op.createdAt ?? 0) || a.index - b.index
+    })
+    for (const { op } of indexed) {
+      op.seq = ++this.seqCounter
+    }
+    return indexed.map(({ op }) => op)
+  }
+
   async destroy(): Promise<void> {
-    // Stop sync interval
+    if (this.destroyed) {
+      return
+    }
+    if (this.initializing) {
+      await this.initializing.catch(() => undefined)
+    }
+    this.destroyed = true
+    this.initialized = false
+
+    // Stop timers
     if (this.syncIntervalTimer) {
       clearInterval(this.syncIntervalTimer)
       this.syncIntervalTimer = null
     }
+    if (this.autoSyncTimer) {
+      clearTimeout(this.autoSyncTimer)
+      this.autoSyncTimer = null
+    }
 
-    // Unregister all plugins
+    this.internalUnsubscribes.forEach((unsub) => unsub())
+    this.internalUnsubscribes = []
+
+    // Let queued writes finish before storage goes away
+    await this.persistChain
+
+    // Unregister all plugins (cancels retries, removes window listeners, ...)
     await this.pluginRegistry.clear()
 
-    // Close storage
-    const storage = await this.getStorageAdapter()
-    await storage.close()
+    // Close storage (also covers custom adapters that are not plugins)
+    const storage = this.storage
+    this.storage = null
+    if (storage) {
+      try {
+        await storage.close()
+      } catch (error) {
+        console.error('[synckit] Error closing storage:', error)
+      }
+    }
 
-    // Clear event bus
+    this.callbacks.clear()
     this.eventBus.clear()
-
-    this.initialized = false
   }
 
   // ===== Queue Operations =====
 
   push(operation: OperationInput<TPayload>): PushResult {
+    return this.pushOperation(operation, null)
+  }
+
+  private pushOperation(operation: OperationInput<TPayload>, batchId: string | null): PushResult {
     this.ensureInitialized()
 
-    const queueManager = this.getQueueManagerPlugin()
+    const queueManager = this.getQueueManager()
 
-    // Run beforePush hooks
+    // Run beforePush hooks (synchronous: push() itself is synchronous)
     let modifiedOp = operation
-    const plugins = Array.from(this.pluginRegistry.listPlugins())
+    for (const plugin of this.getPlugins()) {
+      const hook = plugin.hooks?.beforePush
+      if (!hook) continue
+      const result = hook(modifiedOp as OperationInput)
+      if (isThenable(result)) {
+        throw new TypeError(
+          `Plugin '${plugin.name}': beforePush must be synchronous (push() is synchronous)`
+        )
+      }
+      if (result === false) {
+        throw new Error(`Operation rejected by plugin '${plugin.name}'`)
+      }
+      if (result) {
+        modifiedOp = result as OperationInput<TPayload>
+      }
+    }
 
-    for (const pluginInfo of plugins) {
-      const plugin = this.pluginRegistry.getPlugin(pluginInfo.name)
-      if (plugin?.hooks?.beforePush) {
-        const result = plugin.hooks.beforePush(modifiedOp)
-        if (result === false) {
-          // Hook rejected operation
-          throw new Error(`Operation rejected by plugin '${plugin.name}'`)
-        }
-        if (result) {
-          modifiedOp = result as OperationInput<TPayload>
+    if (!modifiedOp || typeof modifiedOp.resource !== 'string' || typeof modifiedOp.method !== 'string') {
+      throw new TypeError('Operation requires string `resource` and `method`')
+    }
+    const priority = modifiedOp.priority || 'normal'
+    if (!PRIORITIES.includes(priority)) {
+      throw new TypeError(`Invalid priority '${String(priority)}'`)
+    }
+
+    const optimisticId = modifiedOp.optimistic ? generateId('opt') : null
+
+    // Idempotency: an explicit id that is already queued is not queued twice
+    if (modifiedOp.id) {
+      const existing = queueManager.getById(modifiedOp.id)
+      if (existing) {
+        const existingId = existing.id
+        return {
+          operationId: existingId,
+          optimisticId,
+          rollback: () => {
+            this.remove(existingId)
+          },
         }
       }
     }
 
     // Create operation
+    const now = Date.now()
     const op: Operation<TPayload> = {
       id: modifiedOp.id || generateId('op'),
       resource: modifiedOp.resource,
       method: modifiedOp.method,
       payload: modifiedOp.payload,
-      priority: modifiedOp.priority || 'normal',
+      priority,
       status: 'pending',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
+      createdAt: now,
+      updatedAt: now,
       attempts: 0,
       lastAttempt: null,
       lastError: null,
-      batchId: null,
-      metadata: modifiedOp.metadata || {},
+      batchId,
+      metadata: { ...(modifiedOp.metadata || {}) },
+      seq: ++this.seqCounter,
+      nextRetryAt: null,
     }
 
-    // Add to queue
-    queueManager.api.enqueue(op)
-
-    // Persist
-    this.persistQueue()
-
-    // Store callbacks in metadata for later
-    if (modifiedOp.onSuccess) {
-      op.metadata.__onSuccess = modifiedOp.onSuccess as any
+    // Callbacks live in memory only: functions cannot be persisted
+    if (modifiedOp.onSuccess || modifiedOp.onError) {
+      this.callbacks.set(op.id, { onSuccess: modifiedOp.onSuccess, onError: modifiedOp.onError })
     }
-    if (modifiedOp.onError) {
-      op.metadata.__onError = modifiedOp.onError as any
-    }
+
+    // Add to queue and persist
+    queueManager.enqueue(op as Operation)
+    void this.persistQueue()
 
     // Run afterPush hooks
-    for (const pluginInfo of plugins) {
-      const plugin = this.pluginRegistry.getPlugin(pluginInfo.name)
-      if (plugin?.hooks?.afterPush) {
-        plugin.hooks.afterPush(op)
+    for (const plugin of this.getPlugins()) {
+      const hook = plugin.hooks?.afterPush
+      if (hook) {
+        this.runHookSafely(plugin.name, 'afterPush', () => hook(op as Operation))
       }
     }
 
@@ -205,24 +402,19 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     this.emit({
       type: 'push',
       timestamp: Date.now(),
-      operation: op,
+      operation: op as Operation,
       optimistic: modifiedOp.optimistic || false,
     })
 
     // Trigger sync if online and not paused
     if (this.online && !this.paused && this.options.autoSync) {
-      // Async, don't await
-      this.sync()
+      this.scheduleAutoSync()
     }
-
-    // Return result
-    const optimisticId = modifiedOp.optimistic ? generateId('opt') : null
 
     return {
       operationId: op.id,
       optimisticId,
       rollback: () => {
-        // Remove from queue
         this.remove(op.id)
       },
     }
@@ -231,11 +423,11 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
   remove(operationId: string): boolean {
     this.ensureInitialized()
 
-    const queueManager = this.getQueueManagerPlugin()
-    const removed = queueManager.api.remove(operationId)
+    const removed = this.getQueueManager().remove(operationId)
 
     if (removed) {
-      this.persistQueue()
+      this.callbacks.delete(operationId)
+      void this.persistQueue()
       this.emit({
         type: 'remove',
         timestamp: Date.now(),
@@ -249,10 +441,10 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
   clear(): void {
     this.ensureInitialized()
 
-    const queueManager = this.getQueueManagerPlugin()
-    queueManager.api.clear()
+    this.getQueueManager().clear()
+    this.callbacks.clear()
 
-    this.persistQueue()
+    void this.persistQueue()
 
     this.emit({
       type: 'clear',
@@ -262,31 +454,30 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
 
   getQueue(): Operation<TPayload>[] {
     this.ensureInitialized()
-
-    const queueManager = this.getQueueManagerPlugin()
-    return queueManager.api.getAll()
+    return this.getQueueManager().getAll() as Operation<TPayload>[]
   }
 
   getOperation(id: string): Operation<TPayload> | undefined {
     this.ensureInitialized()
-
-    const queueManager = this.getQueueManagerPlugin()
-    return queueManager.api.getAll().find((op) => op.id === id)
+    return this.getQueueManager().getById(id) as Operation<TPayload> | undefined
   }
 
   // ===== Queue Status =====
 
   getStatus(): QueueStatus {
     this.ensureInitialized()
+    return this.computeStatus()
+  }
 
-    const queueManager = this.getQueueManagerPlugin()
-    const counts = queueManager.api.countByStatus()
+  private computeStatus(): QueueStatus {
+    const queueManager = this.getQueueManager()
+    const counts = queueManager.countByStatus()
 
     return {
       pending: counts.pending || 0,
       syncing: counts.syncing || 0,
       failed: counts.failed || 0,
-      total: queueManager.api.count(),
+      total: queueManager.count(),
       isProcessing: this.currentlyProcessing,
       isPaused: this.paused,
       isOnline: this.online,
@@ -300,51 +491,114 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
 
   // ===== Sync Control =====
 
+  /**
+   * Sync pending operations in queue order (priority, then FIFO). Only one sync runs
+   * at a time: concurrent callers share the in-flight run, which keeps going until no
+   * pending operation is left (so operations pushed meanwhile are included).
+   */
   async sync(): Promise<SyncResult<TResult>[]> {
     this.ensureInitialized()
 
-    if (this.paused) {
+    if (this.syncPromise) {
+      return this.syncPromise
+    }
+
+    if (this.paused || !this.online) {
       return []
     }
 
-    if (!this.online) {
-      return []
-    }
-
-    if (this.currentlyProcessing) {
-      // Already processing, skip
-      return []
-    }
-
-    this.currentlyProcessing = true
-
-    const results: SyncResult<TResult>[] = []
-    const queueManager = this.getQueueManagerPlugin()
-
-    // Get pending operations (sorted by priority)
-    const pending = queueManager.api.getByStatus('pending')
-
-    for (const op of pending) {
-      const result = await this.syncOperation(op)
-      results.push(result)
-
-      // If failed and should stop on failure
-      if (!result.success) {
-        // Continue for now, retry engine will handle retries
+    const run = this.runSyncLoop()
+    this.syncPromise = run
+    try {
+      return await run
+    } finally {
+      if (this.syncPromise === run) {
+        this.syncPromise = null
       }
     }
+  }
 
-    this.currentlyProcessing = false
+  private async runSyncLoop(): Promise<SyncResult<TResult>[]> {
+    this.currentlyProcessing = true
+    this.emitStatusChange()
+
+    const results: SyncResult<TResult>[] = []
+    const attempts = new Map<string, number>()
+    let capped = false
+    try {
+      while (!this.destroyed && !this.paused && this.online) {
+        const candidates = this.getQueueManager()
+          .getByStatus('pending')
+          .filter((op) => !this.inFlight.has(op.id))
+        const pending = candidates.filter((op) => (attempts.get(op.id) ?? 0) < MAX_ATTEMPTS_PER_RUN)
+        capped = pending.length < candidates.length
+        if (pending.length === 0) {
+          break
+        }
+
+        const { group, grouped } = this.nextGroup(pending as Operation<TPayload>[])
+        for (const op of group) {
+          attempts.set(op.id, (attempts.get(op.id) ?? 0) + 1)
+        }
+
+        if (grouped) {
+          results.push(...(await this.syncGroup(group)))
+        } else {
+          results.push(await this.syncOperation(group[0]!))
+        }
+      }
+    } finally {
+      this.currentlyProcessing = false
+      if (!this.destroyed) {
+        this.emitStatusChange()
+        if (capped) {
+          // Operations re-queued many times during this run continue in a fresh run.
+          setTimeout(() => this.requestSync(), 0)
+        }
+      }
+    }
 
     return results
   }
 
+  /**
+   * Pick the next group of operations to sync (one operation unless a plugin groups them).
+   * @private
+   */
+  private nextGroup(pending: Operation<TPayload>[]): {
+    group: Operation<TPayload>[]
+    grouped: boolean
+  } {
+    for (const plugin of this.getPlugins()) {
+      const hook = plugin.hooks?.groupForSync
+      if (!hook) continue
+      try {
+        const groups = hook(pending as Operation[])
+        const allowed = new Set(pending.map((op) => op.id))
+        const first = groups?.find((g) => Array.isArray(g) && g.length > 0)
+        const group = first?.filter((op) => allowed.has(op.id)) ?? []
+        if (group.length > 0) {
+          return { group: group as Operation<TPayload>[], grouped: true }
+        }
+      } catch (error) {
+        console.error(`[synckit] Error in groupForSync hook of plugin '${plugin.name}':`, error)
+      }
+      break
+    }
+    return { group: [pending[0]!], grouped: false }
+  }
+
   pause(): void {
     this.paused = true
+    if (this.autoSyncTimer) {
+      clearTimeout(this.autoSyncTimer)
+      this.autoSyncTimer = null
+    }
     this.emit({
       type: 'pause',
       timestamp: Date.now(),
     })
+    this.emitStatusChange()
   }
 
   resume(): void {
@@ -353,10 +607,11 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
       type: 'resume',
       timestamp: Date.now(),
     })
+    this.emitStatusChange()
 
     // Trigger sync if online
-    if (this.online && this.options.autoSync) {
-      this.sync()
+    if (this.initialized && this.online && this.options.autoSync) {
+      this.requestSync()
     }
   }
 
@@ -378,16 +633,46 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
   async retryAll(): Promise<SyncResult<TResult>[]> {
     this.ensureInitialized()
 
-    const queueManager = this.getQueueManagerPlugin()
-    const failed = queueManager.api.getByStatus('failed')
+    const failed = this.getQueueManager().getByStatus('failed') as Operation<TPayload>[]
 
     const results: SyncResult<TResult>[] = []
     for (const op of failed) {
-      const result = await this.syncOperation(op)
-      results.push(result)
+      if (this.getQueueManager().getById(op.id) !== op) continue
+      results.push(await this.syncOperation(op))
     }
 
     return results
+  }
+
+  requeue(operationId: string): boolean {
+    this.ensureInitialized()
+    const op = this.getQueueManager().getById(operationId)
+    if (!op || (op.status !== 'failed' && op.status !== 'cancelled' && op.status !== 'conflict')) {
+      return false
+    }
+    this.getPluginApi<RetryEngineAPI>('retry-engine')?.cancelRetry(operationId)
+    this.getQueueManager().update(operationId, { status: 'pending', nextRetryAt: null })
+    void this.persistQueue()
+    return true
+  }
+
+  resolveConflict(operationId: string, resolution: ConflictResolution<TPayload>): boolean {
+    this.ensureInitialized()
+    const op = this.getQueueManager().getById(operationId) as Operation<TPayload> | undefined
+    if (!op || op.status !== 'conflict' || this.inFlight.has(operationId)) {
+      return false
+    }
+    const meta = op.metadata.conflict as ConflictMeta | undefined
+    const serverData = meta?.serverData
+    const start = Date.now()
+    const done = this.applyConflictResolution(op, start, resolution, serverData)
+    this.trackInFlight(op.id, done)
+    void done.then(() => {
+      if (this.online && !this.paused && !this.destroyed) {
+        this.requestSync()
+      }
+    })
+    return true
   }
 
   // ===== Network Status =====
@@ -413,12 +698,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     this.ensureInitialized()
 
     for (const op of operations) {
-      const result = this.push(op)
-      // Update operation with batchId
-      const operation = this.getOperation(result.operationId)
-      if (operation) {
-        operation.batchId = batchId
-      }
+      this.pushOperation(op, batchId)
     }
 
     return batchId
@@ -473,219 +753,737 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
   // ===== Private Methods =====
 
   /**
-   * Sync a single operation.
+   * Start a background sync, reporting (not throwing) failures.
    * @private
    */
-  private async syncOperation(op: Operation<TPayload>): Promise<SyncResult<TResult>> {
+  private requestSync(): void {
+    if (!this.initialized || this.destroyed) return
+    void this.sync().catch((error) => {
+      console.error('[synckit] Sync failed:', error)
+    })
+  }
+
+  /**
+   * Auto-sync after push, optionally delayed by plugins (e.g. a batching window).
+   * @private
+   */
+  private scheduleAutoSync(): void {
+    let delay = 0
+    for (const plugin of this.getPlugins()) {
+      const hook = plugin.hooks?.syncDelay
+      if (hook) {
+        const value = Number(hook())
+        if (Number.isFinite(value) && value > delay) delay = value
+      }
+    }
+    if (delay <= 0) {
+      this.requestSync()
+      return
+    }
+    if (this.autoSyncTimer) {
+      return // keep the window opened by the first push
+    }
+    this.autoSyncTimer = setTimeout(() => {
+      this.autoSyncTimer = null
+      if (this.online && !this.paused) {
+        this.requestSync()
+      }
+    }, delay)
+  }
+
+  /**
+   * Sync a single operation. Concurrent calls for the same operation share one
+   * execution, so the executor never runs twice in parallel for an operation.
+   * @private
+   */
+  private syncOperation(op: Operation<TPayload>): Promise<SyncResult<TResult>> {
+    const existing = this.inFlight.get(op.id)
+    if (existing) {
+      return existing
+    }
+    return this.trackInFlight(op.id, this.runOperation(op))
+  }
+
+  private trackInFlight(
+    id: string,
+    promise: Promise<SyncResult<TResult>>
+  ): Promise<SyncResult<TResult>> {
+    this.inFlight.set(id, promise)
+    const cleanup = () => {
+      if (this.inFlight.get(id) === promise) {
+        this.inFlight.delete(id)
+      }
+    }
+    promise.then(cleanup, cleanup)
+    return promise
+  }
+
+  private async runOperation(op: Operation<TPayload>): Promise<SyncResult<TResult>> {
     const startTime = Date.now()
 
-    // Update status
-    op.status = 'syncing'
-    op.updatedAt = Date.now()
-    this.persistQueue()
+    const proceed = await this.beginOperation(op)
+    if (proceed !== true) {
+      return proceed
+    }
 
-    // Emit sync-start
+    let outcome: Outcome
+    try {
+      const prepared = await this.prepareExecution(op)
+      outcome = { ok: true, value: await this.options.executor(prepared) }
+    } catch (error) {
+      outcome = { ok: false, error: toError(error) }
+    }
+
+    return this.completeOperation(op, startTime, outcome)
+  }
+
+  /**
+   * Execute a group of operations through a plugin's `executeBatch` hook (falling back
+   * to one executor call per operation).
+   * @private
+   */
+  private async syncGroup(group: Operation<TPayload>[]): Promise<SyncResult<TResult>[]> {
+    const settle = new Map<string, (result: SyncResult<TResult>) => void>()
+    try {
+      return await this.runGroup(group, settle)
+    } catch (error) {
+      // Never leave in-flight entries dangling
+      const err = toError(error)
+      for (const [id, resolve] of settle) {
+        resolve({
+          operationId: id,
+          success: false,
+          result: null,
+          error: err,
+          duration: 0,
+          attempts: 0,
+          conflict: false,
+          conflictResolution: null,
+        })
+      }
+      throw err
+    }
+  }
+
+  private async runGroup(
+    group: Operation<TPayload>[],
+    settle: Map<string, (result: SyncResult<TResult>) => void>
+  ): Promise<SyncResult<TResult>[]> {
+    const batchId = generateId('batch')
+    const results: SyncResult<TResult>[] = []
+    const ready: { op: Operation<TPayload>; start: number }[] = []
+    const finish = (id: string, result: SyncResult<TResult>) => {
+      settle.get(id)?.(result)
+      settle.delete(id)
+    }
+
+    for (const op of group) {
+      let resolveResult!: (result: SyncResult<TResult>) => void
+      this.trackInFlight(op.id, new Promise((resolve) => (resolveResult = resolve)))
+      settle.set(op.id, resolveResult)
+      const start = Date.now()
+      const proceed = await this.beginOperation(op)
+      if (proceed === true) {
+        ready.push({ op, start })
+      } else {
+        results.push(proceed)
+        finish(op.id, proceed)
+      }
+    }
+
+    if (ready.length === 0) {
+      return results
+    }
+
+    this.emit({
+      type: 'batch-start',
+      timestamp: Date.now(),
+      batchId,
+      operations: ready.map((r) => r.op as Operation),
+    })
+
+    let outcomes: Outcome[] | undefined
+    try {
+      const prepared: Operation<TPayload>[] = []
+      for (const { op } of ready) {
+        prepared.push(await this.prepareExecution(op))
+      }
+      const hookPlugin = this.getPlugins().find((p) => p.hooks?.executeBatch)
+      const values = hookPlugin
+        ? await hookPlugin.hooks!.executeBatch!(prepared as Operation[])
+        : undefined
+      if (values !== undefined) {
+        if (!Array.isArray(values) || values.length !== ready.length) {
+          throw new Error(
+            `executeBatch must resolve with ${ready.length} results (got ${
+              Array.isArray(values) ? values.length : typeof values
+            })`
+          )
+        }
+        outcomes = values.map((value) =>
+          value instanceof Error ? { ok: false, error: value } : { ok: true, value }
+        )
+      }
+    } catch (error) {
+      const err = toError(error)
+      outcomes = ready.map(() => ({ ok: false, error: err }))
+    }
+
+    const batchResults: SyncResult<TResult>[] = []
+    for (let i = 0; i < ready.length; i++) {
+      const { op, start } = ready[i]!
+      let outcome = outcomes?.[i]
+      if (!outcome) {
+        // No batch executor: run the regular executor for this operation
+        try {
+          outcome = { ok: true, value: await this.options.executor(await this.prepareExecution(op)) }
+        } catch (error) {
+          outcome = { ok: false, error: toError(error) }
+        }
+      }
+      const result = await this.completeOperation(op, start, outcome)
+      batchResults.push(result)
+      finish(op.id, result)
+    }
+
+    this.emit({
+      type: 'batch-complete',
+      timestamp: Date.now(),
+      batchId,
+      results: batchResults as SyncResult[],
+      allSuccessful: batchResults.every((r) => r.success),
+    })
+
+    return [...results, ...batchResults]
+  }
+
+  /**
+   * Mark an operation as syncing and run beforeSync hooks.
+   * @returns true to proceed, or the result for a cancelled/failed operation
+   * @private
+   */
+  private async beginOperation(op: Operation<TPayload>): Promise<true | SyncResult<TResult>> {
+    const startTime = Date.now()
+    this.setOperationStatus(op, { status: 'syncing', nextRetryAt: null })
+    this.getPluginApi<RetryEngineAPI>('retry-engine')?.cancelRetry(op.id)
+    void this.persistQueue()
+
     this.emit({
       type: 'sync-start',
       timestamp: Date.now(),
-      operation: op,
+      operation: op as Operation,
     })
 
-    // Run beforeSync hooks
-    const plugins = Array.from(this.pluginRegistry.listPlugins())
-    for (const pluginInfo of plugins) {
-      const plugin = this.pluginRegistry.getPlugin(pluginInfo.name)
-      if (plugin?.hooks?.beforeSync) {
-        const shouldContinue = await plugin.hooks.beforeSync(op)
-        if (!shouldContinue) {
-          // Hook cancelled sync
-          op.status = 'cancelled'
-          this.persistQueue()
-          return {
-            operationId: op.id,
-            success: false,
-            result: null,
-            error: new Error('Sync cancelled by plugin'),
-            duration: Date.now() - startTime,
-            attempts: op.attempts,
-            conflict: false,
-            conflictResolution: null,
-          }
+    for (const plugin of this.getPlugins()) {
+      const hook = plugin.hooks?.beforeSync
+      if (!hook) continue
+      let shouldContinue: boolean
+      try {
+        shouldContinue = await hook(op as Operation)
+      } catch (error) {
+        return this.completeOperation(op, startTime, { ok: false, error: toError(error) })
+      }
+      if (!shouldContinue) {
+        this.setOperationStatus(op, { status: 'cancelled' })
+        void this.persistQueue()
+        return {
+          operationId: op.id,
+          success: false,
+          result: null,
+          error: new Error(`Sync cancelled by plugin '${plugin.name}'`),
+          duration: Date.now() - startTime,
+          attempts: op.attempts,
+          conflict: false,
+          conflictResolution: null,
         }
       }
     }
+    return true
+  }
 
-    try {
-      // Execute
-      const result = await this.options.executor(op)
+  /**
+   * Build the copy of an operation that is handed to the executor.
+   * @private
+   */
+  private async prepareExecution(op: Operation<TPayload>): Promise<Operation<TPayload>> {
+    let prepared = copyOperation(op)
+    for (const plugin of this.getPlugins()) {
+      const hook = plugin.hooks?.beforeExecute
+      if (hook) {
+        prepared = (await hook(prepared as Operation)) as Operation<TPayload>
+      }
+    }
+    return prepared
+  }
 
-      // Success
-      op.status = 'success'
-      op.updatedAt = Date.now()
-      op.attempts++
-      op.lastAttempt = Date.now()
-
-      // Remove from queue
-      const queueManager = this.getQueueManagerPlugin()
-      queueManager.api.remove(op.id)
-      this.persistQueue()
-
-      // Call onSuccess callback if provided
-      const onSuccess = op.metadata.__onSuccess as ((result: unknown) => void) | undefined
-      if (onSuccess) {
+  /**
+   * Record the outcome of an executor call: conflict handling, success or failure.
+   * @private
+   */
+  private async completeOperation(
+    op: Operation<TPayload>,
+    startTime: number,
+    outcome: Outcome
+  ): Promise<SyncResult<TResult>> {
+    if (!this.destroyed) {
+      const resolver = this.getPluginApi<ConflictResolverAPI>('conflict-resolver')
+      let isConflict = false
+      if (resolver) {
         try {
-          onSuccess(result)
+          isConflict = resolver.detect(op as Operation, outcome.ok ? outcome.value : outcome.error)
         } catch (error) {
-          console.error('Error in onSuccess callback:', error)
+          console.error('[synckit] Error detecting conflict:', error)
         }
       }
-
-      // Run afterSync hooks
-      const syncResult: SyncResult<TResult> = {
-        operationId: op.id,
-        success: true,
-        result,
-        error: null,
-        duration: Date.now() - startTime,
-        attempts: op.attempts,
-        conflict: false,
-        conflictResolution: null,
+      if (isConflict) {
+        return this.handleConflict(op, startTime, outcome.ok ? outcome.value : outcome.error)
       }
+    }
 
-      for (const pluginInfo of plugins) {
-        const plugin = this.pluginRegistry.getPlugin(pluginInfo.name)
-        if (plugin?.hooks?.afterSync) {
-          await plugin.hooks.afterSync(op, syncResult)
-        }
-      }
+    if (outcome.ok) {
+      return this.completeSuccess(op, startTime, outcome.value as TResult, null)
+    }
+    return this.completeFailure(op, startTime, outcome.error, false)
+  }
 
-      // Emit sync-success
-      this.emit({
-        type: 'sync-success',
-        timestamp: Date.now(),
-        operation: op,
-        result,
-        duration: Date.now() - startTime,
-      })
+  private async completeSuccess(
+    op: Operation<TPayload>,
+    startTime: number,
+    result: TResult,
+    conflictResolution: ConflictResolution | null
+  ): Promise<SyncResult<TResult>> {
+    const now = Date.now()
+    op.status = 'success'
+    op.updatedAt = now
+    op.attempts++
+    op.lastAttempt = now
+    op.nextRetryAt = null
 
+    const syncResult: SyncResult<TResult> = {
+      operationId: op.id,
+      success: true,
+      result,
+      error: null,
+      duration: now - startTime,
+      attempts: op.attempts,
+      conflict: conflictResolution !== null,
+      conflictResolution,
+    }
+
+    if (this.destroyed) {
       return syncResult
-    } catch (error) {
-      // Failure
+    }
+
+    // Remove from queue
+    this.getQueueManager().remove(op.id)
+    void this.persistQueue()
+
+    const callbacks = this.callbacks.get(op.id)
+    this.callbacks.delete(op.id)
+    if (callbacks?.onSuccess) {
+      try {
+        callbacks.onSuccess(result)
+      } catch (error) {
+        console.error('[synckit] Error in onSuccess callback:', error)
+      }
+    }
+
+    await this.runAfterSync(op, syncResult)
+
+    this.emit({
+      type: 'sync-success',
+      timestamp: Date.now(),
+      operation: op as Operation,
+      result,
+      duration: Date.now() - startTime,
+    })
+
+    return syncResult
+  }
+
+  private async completeFailure(
+    op: Operation<TPayload>,
+    startTime: number,
+    error: Error,
+    conflict: boolean
+  ): Promise<SyncResult<TResult>> {
+    const now = Date.now()
+    const syncResult: SyncResult<TResult> = {
+      operationId: op.id,
+      success: false,
+      result: null,
+      error,
+      duration: now - startTime,
+      attempts: op.attempts + 1,
+      conflict,
+      conflictResolution: null,
+    }
+
+    op.attempts++
+    op.lastAttempt = now
+    op.lastError = error.message
+
+    if (this.destroyed) {
       op.status = 'failed'
-      op.updatedAt = Date.now()
+      return syncResult
+    }
+
+    const stillQueued = this.getQueueManager().getById(op.id) === op
+    if (stillQueued) {
+      this.setOperationStatus(op, { status: 'failed', nextRetryAt: null })
+    } else {
+      op.status = 'failed'
+    }
+
+    const callbacks = this.callbacks.get(op.id)
+    if (callbacks?.onError) {
+      try {
+        callbacks.onError(error)
+      } catch (err) {
+        console.error('[synckit] Error in onError callback:', err)
+      }
+    }
+
+    // Run afterSync hooks (retry engine schedules the retry here and sets nextRetryAt)
+    await this.runAfterSync(op, syncResult)
+
+    if (stillQueued) {
+      void this.persistQueue()
+    }
+
+    this.emit({
+      type: 'sync-error',
+      timestamp: Date.now(),
+      operation: op as Operation,
+      error,
+      willRetry: typeof op.nextRetryAt === 'number',
+      attempt: op.attempts,
+    })
+
+    return syncResult
+  }
+
+  /**
+   * Resolve a detected conflict with plugin hooks / the configured strategy.
+   * @private
+   */
+  private async handleConflict(
+    op: Operation<TPayload>,
+    startTime: number,
+    response: unknown
+  ): Promise<SyncResult<TResult>> {
+    const serverData = extractServerData(response)
+    const prior = op.metadata.conflict as ConflictMeta | undefined
+
+    // A resolution was already applied and the server still reports a conflict:
+    // give up instead of looping.
+    if (prior?.resolution) {
+      const error = Object.assign(new Error('Conflict persisted after applying resolution'), {
+        status: 409,
+        serverData,
+      })
+      return this.completeFailure(op, startTime, error, true)
+    }
+
+    const conflict: ConflictData = {
+      operation: op as Operation,
+      serverData,
+      localData: op.payload,
+      serverTimestamp: extractServerTimestamp(response, serverData),
+      localTimestamp: op.createdAt,
+    }
+
+    let resolution: ConflictResolution | undefined
+    try {
+      for (const plugin of this.getPlugins()) {
+        const hook = plugin.hooks?.onConflict
+        if (hook) {
+          resolution = await hook(conflict)
+          if (resolution !== undefined) break
+        }
+      }
+
+      const resolver = this.getPluginApi<ConflictResolverAPI>('conflict-resolver')
+      if (resolution === undefined) {
+        const strategy = resolver?.getStrategy() ?? this.options.conflictStrategy
+        if (strategy === 'manual') {
+          return this.parkConflict(op, startTime, conflict)
+        }
+        if (!resolver) {
+          throw new Error('No conflict resolver registered')
+        }
+        resolution = await resolver.resolve(conflict)
+      }
+    } catch (error) {
+      return this.completeFailure(op, startTime, toError(error), true)
+    }
+
+    if (!this.isValidResolution(resolution)) {
+      return this.completeFailure(
+        op,
+        startTime,
+        new Error(`Invalid conflict resolution: ${JSON.stringify(resolution)}`),
+        true
+      )
+    }
+
+    this.emit({
+      type: 'conflict',
+      timestamp: Date.now(),
+      operation: op as Operation,
+      serverData,
+      localData: op.payload,
+      resolution,
+    })
+
+    return this.applyConflictResolution(op, startTime, resolution as ConflictResolution<TPayload>, serverData)
+  }
+
+  private isValidResolution(resolution: unknown): resolution is ConflictResolution {
+    return (
+      resolution === 'server' ||
+      resolution === 'client' ||
+      (resolution !== null && typeof resolution === 'object' && 'merged' in resolution)
+    )
+  }
+
+  /**
+   * Manual strategy: keep the operation (status 'conflict') until resolveConflict().
+   * @private
+   */
+  private parkConflict(
+    op: Operation<TPayload>,
+    startTime: number,
+    conflict: ConflictData
+  ): SyncResult<TResult> {
+    const now = Date.now()
+    op.attempts++
+    op.lastAttempt = now
+    op.lastError = 'Conflict: waiting for manual resolution'
+    op.metadata.conflict = { resolution: null, serverData: conflict.serverData } satisfies ConflictMeta
+    this.setOperationStatus(op, { status: 'conflict', nextRetryAt: null })
+    void this.persistQueue()
+
+    this.emit({
+      type: 'conflict',
+      timestamp: now,
+      operation: op as Operation,
+      serverData: conflict.serverData,
+      localData: conflict.localData,
+      resolution: null,
+    })
+
+    return {
+      operationId: op.id,
+      success: false,
+      result: null,
+      error: null,
+      duration: now - startTime,
+      attempts: op.attempts,
+      conflict: true,
+      conflictResolution: null,
+    }
+  }
+
+  /**
+   * 'server': accept the server data and finish the operation.
+   * 'client' / `{ merged }`: re-send once (the executor sees
+   * `operation.metadata.conflict.resolution`), with the merged payload if given.
+   * @private
+   */
+  private async applyConflictResolution(
+    op: Operation<TPayload>,
+    startTime: number,
+    resolution: ConflictResolution<TPayload>,
+    serverData: unknown
+  ): Promise<SyncResult<TResult>> {
+    if (resolution === 'server') {
+      if (op.status === 'conflict') {
+        // manual resolution: the attempt was already counted when it was parked
+        op.attempts--
+      }
+      return this.completeSuccess(op, startTime, serverData as TResult, 'server')
+    }
+
+    const merged = typeof resolution === 'object'
+    if (merged) {
+      op.payload = (resolution as { merged: TPayload }).merged
+    }
+    if (op.status !== 'conflict') {
       op.attempts++
       op.lastAttempt = Date.now()
-      op.lastError = (error as Error).message
-      this.persistQueue()
+    }
+    op.lastError = null
+    op.metadata.conflict = {
+      resolution: merged ? 'merged' : 'client',
+      serverData,
+    } satisfies ConflictMeta
+    if (this.getQueueManager().getById(op.id) === op) {
+      this.setOperationStatus(op, { status: 'pending', nextRetryAt: null })
+      void this.persistQueue()
+    }
 
-      // Call onError callback if provided
-      const onError = op.metadata.__onError as ((error: Error) => void) | undefined
-      if (onError) {
+    return {
+      operationId: op.id,
+      success: false,
+      result: null,
+      error: null,
+      duration: Date.now() - startTime,
+      attempts: op.attempts,
+      conflict: true,
+      conflictResolution: resolution as ConflictResolution,
+    }
+  }
+
+  private async runAfterSync(op: Operation<TPayload>, result: SyncResult<TResult>): Promise<void> {
+    for (const plugin of this.getPlugins()) {
+      const hook = plugin.hooks?.afterSync
+      if (hook) {
         try {
-          onError(error as Error)
-        } catch (err) {
-          console.error('Error in onError callback:', err)
+          await hook(op as Operation, result as SyncResult)
+        } catch (error) {
+          console.error(`[synckit] Error in afterSync hook of plugin '${plugin.name}':`, error)
         }
       }
-
-      const syncResult: SyncResult<TResult> = {
-        operationId: op.id,
-        success: false,
-        result: null,
-        error: error as Error,
-        duration: Date.now() - startTime,
-        attempts: op.attempts,
-        conflict: false,
-        conflictResolution: null,
-      }
-
-      // Run afterSync hooks (retry engine will schedule retry here)
-      for (const pluginInfo of plugins) {
-        const plugin = this.pluginRegistry.getPlugin(pluginInfo.name)
-        if (plugin?.hooks?.afterSync) {
-          await plugin.hooks.afterSync(op, syncResult)
-        }
-      }
-
-      // Emit sync-error
-      this.emit({
-        type: 'sync-error',
-        timestamp: Date.now(),
-        operation: op,
-        error: error as Error,
-        willRetry: op.attempts < (this.options.retry?.maxAttempts || 5),
-        attempt: op.attempts,
-      })
-
-      return syncResult
     }
   }
 
-  /**
-   * Persist queue to storage.
-   * @private
-   */
-  private async persistQueue(): Promise<void> {
+  private runHookSafely(pluginName: string, hookName: string, fn: () => unknown): void {
     try {
-      const queueManager = this.getQueueManagerPlugin()
-      const operations = queueManager.api.getAll()
-      const storage = await this.getStorageAdapter()
-      await storage.setAll(operations)
-    } catch (error) {
-      console.error('Error persisting queue:', error)
-    }
-  }
-
-  /**
-   * Get storage adapter (from plugin or built-in).
-   * @private
-   */
-  private async getStorageAdapter(): Promise<StorageAdapter> {
-    if (typeof this.options.storage === 'string') {
-      // Built-in storage
-      if (this.options.storage === 'indexeddb') {
-        const plugin = this.getPlugin('storage-indexeddb')
-        if (!plugin || !plugin.api) {
-          throw new Error('IndexedDB storage plugin not registered')
-        }
-        return plugin.api as StorageAdapter
-      } else if (this.options.storage === 'localstorage') {
-        const plugin = this.getPlugin('storage-localstorage')
-        if (!plugin || !plugin.api) {
-          throw new Error('LocalStorage storage plugin not registered')
-        }
-        return plugin.api as StorageAdapter
-      } else {
-        throw new Error(`Unknown storage type: ${this.options.storage}`)
+      const result = fn()
+      if (isThenable(result)) {
+        Promise.resolve(result).catch((error) => {
+          console.error(`[synckit] Error in ${hookName} hook of plugin '${pluginName}':`, error)
+        })
       }
+    } catch (error) {
+      console.error(`[synckit] Error in ${hookName} hook of plugin '${pluginName}':`, error)
+    }
+  }
+
+  private setOperationStatus(op: Operation<TPayload>, updates: Partial<Operation>): void {
+    const queueManager = this.getQueueManager()
+    if (queueManager.getById(op.id) === op) {
+      queueManager.update(op.id, updates)
     } else {
-      // Custom storage adapter
-      return this.options.storage
+      Object.assign(op, updates)
+      op.updatedAt = Date.now()
     }
   }
 
   /**
-   * Get queue manager plugin (required).
+   * Persist the queue. Writes are serialized (a slow write can never overwrite a
+   * newer snapshot) and run through plugins' beforePersist hooks. Failures are
+   * reported with a 'storage-error' event.
    * @private
    */
-  private getQueueManagerPlugin(): any {
-    const plugin = this.getPlugin('queue-manager')
+  private persistQueue(): Promise<void> {
+    if (this.destroyed || !this.storage) {
+      return this.persistChain
+    }
+    const storage = this.storage
+    const snapshot = this.getQueueManager()
+      .getAll()
+      .map((op) => copyOperation(op))
+    const hooks = this.collectHooks('beforePersist')
+
+    this.persistChain = this.persistChain
+      .then(async () => {
+        let stored = snapshot
+        for (const hook of hooks) {
+          const next: Operation[] = []
+          for (const op of stored) {
+            next.push(await hook(copyOperation(op)))
+          }
+          stored = next
+        }
+        await storage.setAll(stored)
+      })
+      .catch((error) => {
+        const err = toError(error)
+        console.error('[synckit] Error persisting queue:', err)
+        this.emit({ type: 'storage-error', timestamp: Date.now(), error: err })
+      })
+    return this.persistChain
+  }
+
+  private collectHooks<K extends 'beforePersist' | 'afterLoad'>(
+    name: K
+  ): NonNullable<PluginHooks[K]>[] {
+    const hooks: NonNullable<PluginHooks[K]>[] = []
+    for (const plugin of this.getPlugins()) {
+      const hook = plugin.hooks?.[name]
+      if (hook) hooks.push(hook as NonNullable<PluginHooks[K]>)
+    }
+    return hooks
+  }
+
+  /**
+   * Emit 'status-change' when the queue status differs from the last one emitted.
+   * @private
+   */
+  private emitStatusChange(): void {
+    if (this.destroyed || !this.getPlugin('queue-manager')) return
+    const status = this.computeStatus()
+    const previous = this.lastStatus
+    if (
+      previous &&
+      (Object.keys(status) as (keyof QueueStatus)[]).every((key) => status[key] === previous[key])
+    ) {
+      return
+    }
+    this.lastStatus = status
+    this.emit({
+      type: 'status-change',
+      timestamp: Date.now(),
+      status,
+      previousStatus: previous ?? status,
+    })
+  }
+
+  private getPlugins(): Plugin[] {
+    const plugins: Plugin[] = []
+    for (const info of this.pluginRegistry.listPlugins()) {
+      const plugin = this.pluginRegistry.getPlugin(info.name)
+      if (plugin) plugins.push(plugin)
+    }
+    return plugins
+  }
+
+  /**
+   * Resolve the configured storage adapter (built-in plugin or custom adapter).
+   * @private
+   */
+  private resolveStorageAdapter(): StorageAdapter {
+    const storage = this.options.storage ?? 'indexeddb'
+    if (typeof storage !== 'string') {
+      return storage
+    }
+    const pluginName = STORAGE_PLUGINS[storage]
+    if (!pluginName) {
+      throw new Error(`Unknown storage type: ${storage}`)
+    }
+    const plugin = this.getPlugin(pluginName)
     if (!plugin || !plugin.api) {
+      throw new Error(`Storage plugin '${pluginName}' not registered`)
+    }
+    return plugin.api as StorageAdapter
+  }
+
+  private getPluginApi<T>(name: string): T | undefined {
+    return this.getPlugin(name)?.api as T | undefined
+  }
+
+  /**
+   * Get queue manager API (required).
+   * @private
+   */
+  private getQueueManager(): QueueManagerAPI {
+    const api = this.getPluginApi<QueueManagerAPI>('queue-manager')
+    if (!api) {
       throw new Error('Queue manager plugin not registered')
     }
-    return plugin
-  }
-
-  /**
-   * Get network monitor plugin (required).
-   * @private
-   */
-  private getNetworkMonitorPlugin(): any {
-    const plugin = this.getPlugin('network-monitor')
-    if (!plugin || !plugin.api) {
-      throw new Error('Network monitor plugin not registered')
-    }
-    return plugin
+    return api
   }
 
   /**
@@ -694,7 +1492,9 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
    */
   private ensureInitialized(): void {
     if (!this.initialized) {
-      throw new Error('Kernel not initialized. Call init() first.')
+      throw new Error(
+        this.destroyed ? 'Kernel has been destroyed' : 'Kernel not initialized. Call init() first.'
+      )
     }
   }
 
@@ -705,6 +1505,9 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
   private mergeOptions(
     options: KernelOptions<TPayload, TResult>
   ): KernelOptions<TPayload, TResult> {
+    if (typeof options?.executor !== 'function') {
+      throw new TypeError('SyncKit requires an `executor` function')
+    }
     return {
       ...DEFAULT_OPTIONS,
       ...options,

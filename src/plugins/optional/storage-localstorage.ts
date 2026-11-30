@@ -7,6 +7,22 @@ export interface LocalStorageOptions {
   storageKey?: string
 }
 
+function getLocalStorage(): Storage {
+  let storage: Storage | undefined
+  try {
+    storage = typeof localStorage !== 'undefined' ? localStorage : undefined
+  } catch {
+    // Accessing localStorage throws when storage is blocked (e.g. sandboxed iframes)
+    storage = undefined
+  }
+  if (!storage) {
+    throw new Error(
+      "localStorage is not available in this environment. Use storage: 'memory' or a custom adapter."
+    )
+  }
+  return storage
+}
+
 /**
  * LocalStorage Storage Plugin - persists queue to localStorage.
  * Optional plugin (user must register manually).
@@ -33,10 +49,10 @@ export class LocalStoragePlugin implements Plugin, StorageAdapter {
   }
 
   /**
-   * Initialize localStorage (no-op, always ready).
+   * Initialize: fails fast when localStorage is unavailable.
    */
   async init(): Promise<void> {
-    // localStorage is synchronous and always ready
+    getLocalStorage()
   }
 
   /**
@@ -51,16 +67,20 @@ export class LocalStoragePlugin implements Plugin, StorageAdapter {
    * Get all operations.
    */
   async getAll(): Promise<Operation[]> {
-    try {
-      const data = localStorage.getItem(this.storageKey)
-      if (!data) {
-        return []
-      }
-      return JSON.parse(data) as Operation[]
-    } catch (error) {
-      console.error('Error reading from localStorage:', error)
+    const data = getLocalStorage().getItem(this.storageKey)
+    if (!data) {
       return []
     }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(data)
+    } catch (error) {
+      // Do not silently drop (and later overwrite) the stored queue
+      throw new Error(
+        `Stored queue under '${this.storageKey}' is not valid JSON: ${(error as Error).message}`
+      )
+    }
+    return Array.isArray(parsed) ? (parsed as Operation[]) : []
   }
 
   /**
@@ -85,10 +105,10 @@ export class LocalStoragePlugin implements Plugin, StorageAdapter {
   async setAll(operations: Operation[]): Promise<void> {
     try {
       const data = JSON.stringify(operations)
-      localStorage.setItem(this.storageKey, data)
+      getLocalStorage().setItem(this.storageKey, data)
     } catch (error) {
       // Handle quota exceeded error
-      if ((error as Error).name === 'QuotaExceededError') {
+      if ((error as Error)?.name === 'QuotaExceededError') {
         throw new Error(
           'localStorage quota exceeded. Consider using IndexedDB or clearing old operations.'
         )
@@ -110,11 +130,7 @@ export class LocalStoragePlugin implements Plugin, StorageAdapter {
    * Clear all operations.
    */
   async clear(): Promise<void> {
-    try {
-      localStorage.removeItem(this.storageKey)
-    } catch (error) {
-      console.error('Error clearing localStorage:', error)
-    }
+    getLocalStorage().removeItem(this.storageKey)
   }
 
   /**

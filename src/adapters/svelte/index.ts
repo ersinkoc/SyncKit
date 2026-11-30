@@ -13,7 +13,18 @@ import {
   type Operation,
   type OperationInput,
   type PushResult,
+  type SyncResult,
+  type ConflictResolution,
 } from '../../index'
+import type { QueueManagerAPI } from '../../plugins/core/queue-manager'
+import type { NetworkMonitorAPI } from '../../plugins/core/network-monitor'
+
+function queueApi(kernel: SyncKit): QueueManagerAPI | undefined {
+  return kernel.getPlugin('queue-manager')?.api as QueueManagerAPI | undefined
+}
+
+/** Events after which queue-derived state must be refreshed. */
+const QUEUE_EVENTS = ['queue-change', 'status-change', 'push', 'remove', 'clear'] as const
 
 /**
  * Sync status interface.
@@ -49,16 +60,22 @@ export interface OnlineState {
 /**
  * Sync store interface.
  */
-export interface SyncStore {
-  kernel: SyncKit
-  push: (input: OperationInput) => PushResult
+export interface SyncStore<TPayload = unknown, TResult = unknown> {
+  kernel: SyncKit<TPayload, TResult>
+  /** Resolves when the instance is initialized (rejects if init fails). */
+  ready: Promise<void>
+  push: (input: OperationInput<TPayload>) => PushResult
   remove: (operationId: string) => boolean
   clear: () => void
-  retry: (operationId: string) => Promise<any>
-  retryAll: () => Promise<any>
+  sync: () => Promise<SyncResult<TResult>[]>
+  retry: (operationId: string) => Promise<SyncResult<TResult>>
+  retryAll: () => Promise<SyncResult<TResult>[]>
+  resolveConflict: (operationId: string, resolution: ConflictResolution<TPayload>) => boolean
   pause: () => void
   resume: () => void
   isPaused: Readable<boolean>
+  /** Destroy the instance (call from onDestroy). */
+  destroy: () => Promise<void>
 }
 
 /**
@@ -66,17 +83,20 @@ export interface SyncStore {
  */
 export function createSyncStore<TPayload = unknown, TResult = unknown>(
   config: SyncKitConfig<TPayload, TResult>
-): SyncStore {
+): SyncStore<TPayload, TResult> {
   // Create kernel
   const kernel = createSyncKitCore<TPayload, TResult>(config)
 
   // Initialize kernel
-  kernel.init().catch((error) => {
-    console.error('Failed to initialize SyncKit:', error)
+  const ready = kernel.init()
+  ready.catch((error) => {
+    console.error('[synckit] Failed to initialize SyncKit:', error)
   })
 
   // Paused state
   const isPaused = writable(false)
+  kernel.on('pause', () => isPaused.set(true))
+  kernel.on('resume', () => isPaused.set(false))
 
   // Push operation
   const push = (input: OperationInput<TPayload>): PushResult => {
@@ -106,32 +126,36 @@ export function createSyncStore<TPayload = unknown, TResult = unknown>(
   // Pause sync
   const pause = (): void => {
     kernel.pause()
-    isPaused.set(true)
   }
 
   // Resume sync
   const resume = (): void => {
     kernel.resume()
-    isPaused.set(false)
   }
 
   return {
-    kernel: kernel as any,
-    push: push as any,
+    kernel,
+    ready,
+    push,
     remove,
     clear,
+    sync: () => kernel.sync(),
     retry,
     retryAll,
+    resolveConflict: (operationId, resolution) => kernel.resolveConflict(operationId, resolution),
     pause,
     resume,
     isPaused: { subscribe: isPaused.subscribe },
+    destroy: () => kernel.destroy(),
   }
 }
 
 /**
  * Create status store from SyncKit kernel.
  */
-export function createStatusStore(kernel: SyncKit): Readable<SyncStatus> {
+export function createStatusStore<TPayload, TResult>(
+  kernel: SyncKit<TPayload, TResult>
+): Readable<SyncStatus> {
   return readable<SyncStatus>(
     {
       pending: 0,
@@ -143,25 +167,17 @@ export function createStatusStore(kernel: SyncKit): Readable<SyncStatus> {
     },
     (set) => {
       const updateStatus = () => {
-        const queueManager = kernel.getPlugin('queue-manager')
-
-        if (queueManager) {
-          const api = queueManager.api as any
-          if (api) {
-            const pending = api.getByStatus('pending').length
-            const syncing = api.getByStatus('syncing').length
-            const failed = api.getByStatus('failed').length
-            const total = api.count()
-
-            set({
-              pending,
-              syncing,
-              failed,
-              total,
-              isIdle: pending === 0 && syncing === 0,
-              hasErrors: failed > 0,
-            })
-          }
+        const api = queueApi(kernel as SyncKit)
+        if (api) {
+          const { pending, syncing, failed } = api.countByStatus()
+          set({
+            pending,
+            syncing,
+            failed,
+            total: api.count(),
+            isIdle: pending === 0 && syncing === 0,
+            hasErrors: failed > 0,
+          })
         }
       }
 
@@ -169,14 +185,7 @@ export function createStatusStore(kernel: SyncKit): Readable<SyncStatus> {
       updateStatus()
 
       // Subscribe to events
-      const unsubscribers = [
-        kernel.on('push', updateStatus),
-        kernel.on('sync-start', updateStatus),
-        kernel.on('sync-success', updateStatus),
-        kernel.on('sync-error', updateStatus),
-        kernel.on('remove', updateStatus),
-        kernel.on('clear', updateStatus),
-      ]
+      const unsubscribers = QUEUE_EVENTS.map((type) => kernel.on(type, updateStatus))
 
       // Cleanup
       return () => {
@@ -189,7 +198,9 @@ export function createStatusStore(kernel: SyncKit): Readable<SyncStatus> {
 /**
  * Create queue store from SyncKit kernel.
  */
-export function createQueueStore(kernel: SyncKit): Readable<QueueState> {
+export function createQueueStore<TPayload, TResult>(
+  kernel: SyncKit<TPayload, TResult>
+): Readable<QueueState> {
   return readable<QueueState>(
     {
       operations: [],
@@ -199,20 +210,15 @@ export function createQueueStore(kernel: SyncKit): Readable<QueueState> {
     },
     (set) => {
       const updateQueue = () => {
-        const queueManager = kernel.getPlugin('queue-manager')
-
-        if (queueManager) {
-          const api = queueManager.api as any
-          if (api) {
-            const operations = api.getAll()
-
-            set({
-              operations,
-              pending: operations.filter((op: Operation) => op.status === 'pending'),
-              syncing: operations.filter((op: Operation) => op.status === 'syncing'),
-              failed: operations.filter((op: Operation) => op.status === 'failed'),
-            })
-          }
+        const api = queueApi(kernel as SyncKit)
+        if (api) {
+          const operations = api.getAll()
+          set({
+            operations,
+            pending: operations.filter((op) => op.status === 'pending'),
+            syncing: operations.filter((op) => op.status === 'syncing'),
+            failed: operations.filter((op) => op.status === 'failed'),
+          })
         }
       }
 
@@ -220,14 +226,7 @@ export function createQueueStore(kernel: SyncKit): Readable<QueueState> {
       updateQueue()
 
       // Subscribe to events
-      const unsubscribers = [
-        kernel.on('push', updateQueue),
-        kernel.on('sync-start', updateQueue),
-        kernel.on('sync-success', updateQueue),
-        kernel.on('sync-error', updateQueue),
-        kernel.on('remove', updateQueue),
-        kernel.on('clear', updateQueue),
-      ]
+      const unsubscribers = QUEUE_EVENTS.map((type) => kernel.on(type, updateQueue))
 
       // Cleanup
       return () => {
@@ -240,33 +239,23 @@ export function createQueueStore(kernel: SyncKit): Readable<QueueState> {
 /**
  * Create online status store from SyncKit kernel.
  */
-export function createOnlineStore(kernel: SyncKit): Readable<OnlineState> {
+export function createOnlineStore<TPayload, TResult>(
+  kernel: SyncKit<TPayload, TResult>
+): Readable<OnlineState> {
   return readable<OnlineState>(
     {
-      isOnline: navigator.onLine,
+      isOnline: kernel.isOnline(),
       networkType: null,
       effectiveType: null,
     },
     (set) => {
       const updateOnlineStatus = () => {
-        const networkMonitor = kernel.getPlugin('network-monitor')
-
-        if (networkMonitor) {
-          const api = networkMonitor.api as any
-          if (api) {
-            set({
-              isOnline: api.isOnline(),
-              networkType: api.getConnectionType(),
-              effectiveType: api.getEffectiveType(),
-            })
-          }
-        } else {
-          set({
-            isOnline: navigator.onLine,
-            networkType: null,
-            effectiveType: null,
-          })
-        }
+        const api = kernel.getPlugin('network-monitor')?.api as NetworkMonitorAPI | undefined
+        set({
+          isOnline: kernel.isOnline(),
+          networkType: api ? api.getConnectionType() : null,
+          effectiveType: api ? api.getEffectiveType() : null,
+        })
       }
 
       // Initial update
@@ -289,34 +278,21 @@ export function createOnlineStore(kernel: SyncKit): Readable<OnlineState> {
 /**
  * Create a store for a single operation.
  */
-export function createOperationStore(
-  kernel: SyncKit,
+export function createOperationStore<TPayload, TResult>(
+  kernel: SyncKit<TPayload, TResult>,
   operationId: string
 ): Readable<Operation | null> {
   return readable<Operation | null>(null, (set) => {
     const updateOperation = () => {
-      const queueManager = kernel.getPlugin('queue-manager')
-
-      if (queueManager) {
-        const api = queueManager.api as any
-        if (api) {
-          const operation = api.find((op: Operation) => op.id === operationId)
-          set(operation || null)
-        }
-      }
+      // getById returns the operation itself (find() returns an array)
+      set(queueApi(kernel as SyncKit)?.getById(operationId) ?? null)
     }
 
     // Initial update
     updateOperation()
 
     // Subscribe to events
-    const unsubscribers = [
-      kernel.on('push', updateOperation),
-      kernel.on('sync-start', updateOperation),
-      kernel.on('sync-success', updateOperation),
-      kernel.on('sync-error', updateOperation),
-      kernel.on('remove', updateOperation),
-    ]
+    const unsubscribers = QUEUE_EVENTS.map((type) => kernel.on(type, updateOperation))
 
     // Cleanup
     return () => {

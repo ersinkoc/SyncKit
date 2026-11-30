@@ -91,12 +91,12 @@ export function fibonacciBackoff(
  * ```
  */
 export function fibonacci(n: number): number {
-  if (n <= 1) return 1
+  if (n <= 2) return 1
 
   let a = 1
   let b = 1
 
-  for (let i = 2; i <= n; i++) {
+  for (let i = 3; i <= n; i++) {
     ;[a, b] = [b, a + b]
   }
 

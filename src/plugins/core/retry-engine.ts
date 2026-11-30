@@ -1,16 +1,50 @@
-import type { Plugin, SyncKit, Operation, SyncResult, RetryOptions } from '../../types'
+import type {
+  Plugin,
+  SyncKit,
+  Operation,
+  SyncResult,
+  RetryOptions,
+  Unsubscribe,
+} from '../../types'
 import { calculateBackoff } from '../../utils/backoff'
 
 /**
  * Retry Engine API exposed to users.
  */
 export interface RetryEngineAPI {
-  scheduleRetry(operation: Operation): void
+  /** Schedule a retry (delay defaults to the configured backoff). */
+  scheduleRetry(operation: Operation, delay?: number): void
   cancelRetry(operationId: string): void
   cancelAllRetries(): void
   getRetryTime(operationId: string): number | null
   getRetryAttempt(operationId: string): number
+  /** Whether a failed operation would be retried automatically. */
+  shouldRetry(operation: Operation, error: Error): boolean
 }
+
+/**
+ * Extract an HTTP status code from an error thrown by an executor
+ * (`error.status`, `error.statusCode` or `error.response.status`).
+ */
+export function getErrorStatus(error: unknown): number | undefined {
+  if (!error || typeof error !== 'object') {
+    return undefined
+  }
+  const candidate = error as {
+    status?: unknown
+    statusCode?: unknown
+    response?: { status?: unknown } | null
+  }
+  for (const value of [candidate.status, candidate.statusCode, candidate.response?.status]) {
+    if (typeof value === 'number' && Number.isInteger(value)) {
+      return value
+    }
+  }
+  return undefined
+}
+
+/** Client errors that are not worth retrying when only a message is available. */
+const NON_RETRYABLE_MESSAGE = /\b(400|401|403|404|422)\b/
 
 /**
  * Retry Engine Plugin - automatic retry with backoff strategies.
@@ -22,25 +56,32 @@ export class RetryEnginePlugin implements Plugin {
   type = 'core' as const
 
   private kernel?: SyncKit
-  private retryTimers: Map<string, number> = new Map()
+  private retryTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
   private retryTimes: Map<string, number> = new Map()
+  private unsubscribes: Unsubscribe[] = []
   private options: Omit<Required<RetryOptions>, 'retryOn'> & Pick<RetryOptions, 'retryOn'>
   api!: RetryEngineAPI
 
   constructor(options: Partial<RetryOptions> = {}) {
     this.options = {
-      maxAttempts: options.maxAttempts || 5,
-      backoff: options.backoff || 'exponential',
-      baseDelay: options.baseDelay || 1000,
-      maxDelay: options.maxDelay || 30000,
+      maxAttempts: options.maxAttempts ?? 5,
+      backoff: options.backoff ?? 'exponential',
+      baseDelay: options.baseDelay ?? 1000,
+      maxDelay: options.maxDelay ?? 30000,
       jitter: options.jitter ?? false,
-      jitterFactor: options.jitterFactor || 0.1,
+      jitterFactor: options.jitterFactor ?? 0.1,
       retryOn: options.retryOn,
     }
   }
 
   install(kernel: SyncKit): void {
     this.kernel = kernel
+
+    // A removed or cleared operation must never be retried.
+    this.unsubscribes.push(
+      kernel.on('remove', (event) => this.cancelRetry(event.operationId)),
+      kernel.on('clear', () => this.cancelAllRetries())
+    )
 
     // Expose API
     this.api = {
@@ -49,11 +90,15 @@ export class RetryEnginePlugin implements Plugin {
       cancelAllRetries: this.cancelAllRetries.bind(this),
       getRetryTime: this.getRetryTime.bind(this),
       getRetryAttempt: this.getRetryAttempt.bind(this),
+      shouldRetry: this.shouldRetry.bind(this),
     }
   }
 
   uninstall(): void {
     this.cancelAllRetries()
+    this.unsubscribes.forEach((unsub) => unsub())
+    this.unsubscribes = []
+    this.kernel = undefined
   }
 
   /**
@@ -65,8 +110,20 @@ export class RetryEnginePlugin implements Plugin {
      * Schedule retry if needed.
      */
     afterSync: (operation: Operation, result: SyncResult) => {
-      if (!result.success && this.shouldRetry(operation, result.error!)) {
+      if (result.success || !result.error) {
+        this.cancelRetry(operation.id)
+        return
+      }
+      // Removed (e.g. rolled back) while the request was in flight.
+      if (this.kernel && this.kernel.getOperation(operation.id) !== operation) {
+        this.cancelRetry(operation.id)
+        return
+      }
+      if (this.shouldRetry(operation, result.error)) {
         this.scheduleRetry(operation)
+      } else {
+        this.cancelRetry(operation.id)
+        operation.nextRetryAt = null
       }
     },
   }
@@ -86,59 +143,52 @@ export class RetryEnginePlugin implements Plugin {
       return this.options.retryOn(error)
     }
 
-    // Default: retry on network errors, not on 4xx client errors
-    const errorMessage = error.message.toLowerCase()
-
-    // Don't retry on client errors (400-499)
-    if (
-      errorMessage.includes('400') ||
-      errorMessage.includes('401') ||
-      errorMessage.includes('403') ||
-      errorMessage.includes('404') ||
-      errorMessage.includes('422')
-    ) {
-      return false
+    // Prefer a structured HTTP status: retry 5xx, 408 and 429; not other 4xx.
+    const status = getErrorStatus(error)
+    if (status !== undefined) {
+      if (status === 408 || status === 429) return true
+      return !(status >= 400 && status < 500)
     }
 
-    // Retry on network errors and 5xx server errors
-    return true
+    // Fall back to the message ("HTTP 404"), matching whole numbers only so that
+    // e.g. "timed out after 4000ms" is still retried.
+    return !NON_RETRYABLE_MESSAGE.test(String(error?.message ?? ''))
   }
 
   /**
    * Schedule a retry for an operation.
    * @private
    */
-  private scheduleRetry(operation: Operation): void {
-    const attempt = operation.attempts + 1
+  private scheduleRetry(operation: Operation, delayOverride?: number): void {
+    const failures = Math.max(1, operation.attempts)
 
-    // Calculate delay
-    const delay = calculateBackoff(
-      attempt,
-      this.options.baseDelay,
-      this.options.maxDelay,
-      this.options.backoff,
-      this.options.jitter,
-      this.options.jitterFactor
-    )
+    // First retry waits baseDelay, then backs off
+    const delay =
+      delayOverride ??
+      calculateBackoff(
+        failures,
+        this.options.baseDelay,
+        this.options.maxDelay,
+        this.options.backoff,
+        this.options.jitter,
+        this.options.jitterFactor
+      )
 
     // Cancel existing retry if any
     this.cancelRetry(operation.id)
 
     // Schedule retry
-    const retryTime = Date.now() + delay
+    const retryTime = Date.now() + Math.max(0, delay)
     this.retryTimes.set(operation.id, retryTime)
+    operation.nextRetryAt = retryTime
 
-    const timer = window.setTimeout(() => {
+    const timer = setTimeout(() => {
       this.retryTimers.delete(operation.id)
       this.retryTimes.delete(operation.id)
-
-      // Trigger retry
-      if (this.kernel) {
-        this.kernel.retry(operation.id).catch((error) => {
-          console.error(`Error retrying operation ${operation.id}:`, error)
-        })
-      }
-    }, delay)
+      void this.fireRetry(operation.id).catch((error) => {
+        console.error(`[synckit] Error retrying operation ${operation.id}:`, error)
+      })
+    }, Math.max(0, delay))
 
     this.retryTimers.set(operation.id, timer)
 
@@ -148,9 +198,40 @@ export class RetryEnginePlugin implements Plugin {
         type: 'retry',
         timestamp: Date.now(),
         operation,
-        attempt,
+        attempt: operation.attempts + 1,
         nextRetryAt: retryTime,
       })
+    }
+  }
+
+  /**
+   * Hand a due retry back to the kernel. The operation is re-queued as 'pending' and
+   * goes through the normal (ordered, single-flight) sync loop; while offline or
+   * paused it simply waits for the next sync instead of burning attempts.
+   * @private
+   */
+  private async fireRetry(operationId: string): Promise<void> {
+    const kernel = this.kernel
+    if (!kernel) return
+
+    const op = kernel.getOperation(operationId)
+    if (!op || op.status !== 'failed') return
+
+    for (const info of kernel.listPlugins()) {
+      const plugin = kernel.getPlugin(info.name)
+      if (plugin?.hooks?.beforeRetry) {
+        const proceed = await plugin.hooks.beforeRetry(op, op.attempts + 1)
+        if (proceed === false) {
+          op.nextRetryAt = null
+          return
+        }
+      }
+    }
+
+    if (!this.kernel || kernel.getOperation(operationId) !== op || op.status !== 'failed') return
+    kernel.requeue(operationId)
+    if (kernel.isOnline() && !kernel.isPaused()) {
+      await kernel.sync()
     }
   }
 
@@ -160,11 +241,11 @@ export class RetryEnginePlugin implements Plugin {
    */
   private cancelRetry(operationId: string): void {
     const timer = this.retryTimers.get(operationId)
-    if (timer) {
+    if (timer !== undefined) {
       clearTimeout(timer)
-      this.retryTimers.delete(operationId)
-      this.retryTimes.delete(operationId)
     }
+    this.retryTimers.delete(operationId)
+    this.retryTimes.delete(operationId)
   }
 
   /**
@@ -182,7 +263,7 @@ export class RetryEnginePlugin implements Plugin {
    * @private
    */
   private getRetryTime(operationId: string): number | null {
-    return this.retryTimes.get(operationId) || null
+    return this.retryTimes.get(operationId) ?? null
   }
 
   /**
@@ -190,12 +271,7 @@ export class RetryEnginePlugin implements Plugin {
    * @private
    */
   private getRetryAttempt(operationId: string): number {
-    // Get from kernel
-    if (this.kernel) {
-      const op = this.kernel.getOperation(operationId)
-      return op?.attempts || 0
-    }
-    return 0
+    return this.kernel?.getOperation(operationId)?.attempts ?? 0
   }
 }
 

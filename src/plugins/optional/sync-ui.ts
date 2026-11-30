@@ -1,4 +1,4 @@
-import type { Plugin, SyncKit, KernelEvent } from '../../types'
+import type { Plugin, SyncKit, KernelEvent, Unsubscribe } from '../../types'
 
 /**
  * UI notification type.
@@ -117,7 +117,8 @@ export interface SyncUIAPI {
 }
 
 /**
- * Sync UI Plugin - provides UI state for sync operations.
+ * Sync UI Plugin - provides headless UI state (progress, notifications) for sync
+ * operations. It does not render anything; bind `api.subscribe()` to your own UI.
  * Optional plugin (user must register manually).
  * Framework-agnostic - works with any UI framework.
  */
@@ -136,7 +137,10 @@ export class SyncUIPlugin implements Plugin {
     notifications: [],
   }
   private subscribers: Set<(state: UIState) => void> = new Set()
-  private notificationTimers: Map<string, number> = new Map()
+  private notificationTimers: Map<string, ReturnType<typeof setTimeout>> = new Map()
+  private unsubscribe?: Unsubscribe
+  private completedInRun = 0
+  private notificationCounter = 0
   api!: SyncUIAPI
 
   constructor(options: SyncUIOptions = {}) {
@@ -154,7 +158,7 @@ export class SyncUIPlugin implements Plugin {
     this.kernel = kernel
 
     // Subscribe to all events
-    this.kernel.onAny((event) => {
+    this.unsubscribe = this.kernel.onAny((event) => {
       this.handleEvent(event)
     })
 
@@ -169,9 +173,12 @@ export class SyncUIPlugin implements Plugin {
   }
 
   async uninstall(): Promise<void> {
+    this.unsubscribe?.()
+    this.unsubscribe = undefined
     this.subscribers.clear()
     this.notificationTimers.forEach((timer) => clearTimeout(timer))
     this.notificationTimers.clear()
+    this.kernel = undefined
   }
 
   /**
@@ -181,6 +188,9 @@ export class SyncUIPlugin implements Plugin {
   private handleEvent(event: KernelEvent): void {
     switch (event.type) {
       case 'sync-start':
+        if (!this.state.isSyncing) {
+          this.completedInRun = 0
+        }
         this.state.isSyncing = true
         this.state.syncingCount++
         this.updateProgress()
@@ -188,6 +198,7 @@ export class SyncUIPlugin implements Plugin {
         break
 
       case 'sync-success':
+        this.completedInRun++
         this.state.syncingCount = Math.max(0, this.state.syncingCount - 1)
         this.state.isSyncing = this.state.syncingCount > 0
         this.state.lastSync = event.timestamp
@@ -195,7 +206,7 @@ export class SyncUIPlugin implements Plugin {
 
         if (this.options.showSuccess) {
           const message =
-            this.options.formatMessage?.(event) || `Synced ${(event as any).operation.resource}`
+            this.options.formatMessage?.(event) || `Synced ${event.operation.resource}`
           this.addNotification({
             type: 'success',
             message,
@@ -206,15 +217,16 @@ export class SyncUIPlugin implements Plugin {
         break
 
       case 'sync-error':
+        this.completedInRun++
         this.state.syncingCount = Math.max(0, this.state.syncingCount - 1)
         this.state.isSyncing = this.state.syncingCount > 0
-        this.state.lastError = (event as any).error
+        this.state.lastError = event.error
         this.updateProgress()
 
         if (this.options.showErrors) {
           const message =
             this.options.formatMessage?.(event) ||
-            `Error syncing ${(event as any).operation.resource}: ${(event as any).error.message}`
+            `Error syncing ${event.operation.resource}: ${event.error?.message ?? 'unknown error'}`
           this.addNotification({
             type: 'error',
             message,
@@ -228,7 +240,7 @@ export class SyncUIPlugin implements Plugin {
         if (this.options.showRetries) {
           const message =
             this.options.formatMessage?.(event) ||
-            `Retrying ${(event as any).operation.resource} (attempt ${(event as any).attempt})`
+            `Retrying ${event.operation.resource} (attempt ${event.attempt})`
           this.addNotification({
             type: 'info',
             message,
@@ -236,16 +248,17 @@ export class SyncUIPlugin implements Plugin {
         }
         break
 
-      case 'conflict':
+      case 'conflict': {
         const message =
           this.options.formatMessage?.(event) ||
-          `Conflict detected for ${(event as any).operation.resource}`
+          `Conflict detected for ${event.operation.resource}`
         this.addNotification({
           type: 'warning',
           message,
         })
         this.notifySubscribers()
         break
+      }
 
       case 'online':
         this.addNotification({
@@ -274,15 +287,16 @@ export class SyncUIPlugin implements Plugin {
       return
     }
 
-    const status = this.kernel.getStatus()
-    const total = status.pending + status.failed + status.total
-
-    if (total === 0) {
-      this.state.progress = 0
-    } else {
-      const completed = status.total - status.pending - status.failed
-      this.state.progress = Math.round((completed / total) * 100)
+    let remaining: number
+    try {
+      const status = this.kernel.getStatus()
+      remaining = status.pending + status.syncing
+    } catch {
+      return // kernel not initialized
     }
+
+    const total = this.completedInRun + remaining
+    this.state.progress = total === 0 ? 0 : Math.round((this.completedInRun / total) * 100)
   }
 
   /**
@@ -290,7 +304,7 @@ export class SyncUIPlugin implements Plugin {
    * @private
    */
   private getState(): UIState {
-    return { ...this.state }
+    return { ...this.state, notifications: [...this.state.notifications] }
   }
 
   /**
@@ -311,12 +325,12 @@ export class SyncUIPlugin implements Plugin {
    * @private
    */
   private addNotification(notification: Omit<UINotification, 'id' | 'timestamp'>): void {
-    const id = `notification-${Date.now()}-${Math.random()}`
+    const id = `notification-${Date.now()}-${++this.notificationCounter}`
     const fullNotification: UINotification = {
+      ...notification,
       id,
       timestamp: Date.now(),
       duration: notification.duration ?? this.options.notificationDuration,
-      ...notification,
     }
 
     this.state.notifications.push(fullNotification)
@@ -326,7 +340,7 @@ export class SyncUIPlugin implements Plugin {
       const removed = this.state.notifications.shift()
       if (removed) {
         const timer = this.notificationTimers.get(removed.id)
-        if (timer) {
+        if (timer !== undefined) {
           clearTimeout(timer)
           this.notificationTimers.delete(removed.id)
         }
@@ -335,7 +349,7 @@ export class SyncUIPlugin implements Plugin {
 
     // Auto-remove after duration
     if (fullNotification.duration && fullNotification.duration > 0) {
-      const timer = window.setTimeout(() => {
+      const timer = setTimeout(() => {
         this.removeNotification(id)
       }, fullNotification.duration)
 
@@ -353,7 +367,7 @@ export class SyncUIPlugin implements Plugin {
     this.state.notifications = this.state.notifications.filter((n) => n.id !== id)
 
     const timer = this.notificationTimers.get(id)
-    if (timer) {
+    if (timer !== undefined) {
       clearTimeout(timer)
       this.notificationTimers.delete(id)
     }

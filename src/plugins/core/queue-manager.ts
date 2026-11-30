@@ -11,7 +11,9 @@ export interface QueueManagerAPI {
   remove(id: string): boolean
   update(id: string, updates: Partial<Operation>): boolean
   clear(): void
+  /** All operations in sync order (priority, then FIFO). */
   getAll(): Operation[]
+  getById(id: string): Operation | undefined
   getByStatus(status: OperationStatus): Operation[]
   getByPriority(priority: Priority): Operation[]
   getByResource(resource: string): Operation[]
@@ -19,6 +21,13 @@ export interface QueueManagerAPI {
   find(predicate: (op: Operation) => boolean): Operation[]
   count(): number
   countByStatus(): Record<OperationStatus, number>
+}
+
+const PRIORITY_RANK: Record<Priority, number> = {
+  critical: 0,
+  high: 1,
+  normal: 2,
+  low: 3,
 }
 
 /**
@@ -32,6 +41,8 @@ export class QueueManagerPlugin implements Plugin {
 
   private queue: PriorityQueue<Operation>
   private operationsMap: Map<string, Operation>
+  private order: Map<string, number> = new Map()
+  private counter = 0
   private kernel?: SyncKit
   api!: QueueManagerAPI
 
@@ -52,6 +63,7 @@ export class QueueManagerPlugin implements Plugin {
       update: this.update.bind(this),
       clear: this.clear.bind(this),
       getAll: this.getAll.bind(this),
+      getById: (id: string) => this.operationsMap.get(id),
       getByStatus: this.getByStatus.bind(this),
       getByPriority: this.getByPriority.bind(this),
       getByResource: this.getByResource.bind(this),
@@ -65,15 +77,32 @@ export class QueueManagerPlugin implements Plugin {
   uninstall(): void {
     this.queue.clear()
     this.operationsMap.clear()
+    this.order.clear()
+    this.kernel = undefined
   }
 
   /**
-   * Add operation to queue.
+   * Add operation to queue. An operation with an ID that is already queued replaces
+   * the queued one (no duplicates).
    */
   private enqueue(operation: Operation): void {
-    this.queue.enqueue(operation, operation.priority)
+    if (!(operation.priority in PRIORITY_RANK)) {
+      throw new Error(`Invalid priority '${String(operation.priority)}'`)
+    }
+    const existing = this.operationsMap.get(operation.id)
+    if (existing) {
+      this.queue.remove((item) => item.id === operation.id)
+    }
+
+    this.counter++
+    const order =
+      typeof operation.seq === 'number' && Number.isFinite(operation.seq)
+        ? operation.seq
+        : this.counter
+    this.order.set(operation.id, order)
+    this.queue.enqueue(operation, operation.priority, order)
     this.operationsMap.set(operation.id, operation)
-    this.emitQueueChange()
+    this.emitQueueChange(existing ? [] : [operation], [], existing ? [operation] : [])
   }
 
   /**
@@ -83,7 +112,8 @@ export class QueueManagerPlugin implements Plugin {
     const op = this.queue.dequeue()
     if (op) {
       this.operationsMap.delete(op.id)
-      this.emitQueueChange()
+      this.order.delete(op.id)
+      this.emitQueueChange([], [op], [])
     }
     return op
   }
@@ -104,12 +134,11 @@ export class QueueManagerPlugin implements Plugin {
       return false
     }
 
-    const removed = this.queue.remove((item) => item.id === id)
-    if (removed) {
-      this.operationsMap.delete(id)
-      this.emitQueueChange()
-    }
-    return removed
+    this.queue.remove((item) => item.id === id)
+    this.operationsMap.delete(id)
+    this.order.delete(id)
+    this.emitQueueChange([], [op], [])
+    return true
   }
 
   /**
@@ -121,11 +150,21 @@ export class QueueManagerPlugin implements Plugin {
       return false
     }
 
-    // Update operation
-    Object.assign(op, updates)
+    const priorityChanged = updates.priority !== undefined && updates.priority !== op.priority
+    if (priorityChanged && !(updates.priority! in PRIORITY_RANK)) {
+      throw new Error(`Invalid priority '${String(updates.priority)}'`)
+    }
+
+    // Update operation (identity is immutable)
+    Object.assign(op, updates, { id })
     op.updatedAt = Date.now()
 
-    this.emitQueueChange()
+    if (priorityChanged) {
+      this.queue.remove((item) => item.id === id)
+      this.queue.enqueue(op, op.priority, this.order.get(id))
+    }
+
+    this.emitQueueChange([], [], [op])
     return true
   }
 
@@ -133,16 +172,22 @@ export class QueueManagerPlugin implements Plugin {
    * Clear all operations.
    */
   private clear(): void {
+    const removed = this.getAll()
     this.queue.clear()
     this.operationsMap.clear()
-    this.emitQueueChange()
+    this.order.clear()
+    this.emitQueueChange([], removed, [])
   }
 
   /**
-   * Get all operations.
+   * Get all operations in sync order: priority first, then FIFO.
    */
   private getAll(): Operation[] {
-    return Array.from(this.operationsMap.values())
+    return Array.from(this.operationsMap.values()).sort(
+      (a, b) =>
+        PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] ||
+        (this.order.get(a.id) ?? 0) - (this.order.get(b.id) ?? 0)
+    )
   }
 
   /**
@@ -191,7 +236,7 @@ export class QueueManagerPlugin implements Plugin {
    * Count operations by status.
    */
   private countByStatus(): Record<OperationStatus, number> {
-    const counts: Record<string, number> = {
+    const counts: Record<OperationStatus, number> = {
       pending: 0,
       syncing: 0,
       success: 0,
@@ -204,22 +249,22 @@ export class QueueManagerPlugin implements Plugin {
       counts[op.status] = (counts[op.status] || 0) + 1
     }
 
-    return counts as Record<OperationStatus, number>
+    return counts
   }
 
   /**
    * Emit queue change event.
    * @private
    */
-  private emitQueueChange(): void {
+  private emitQueueChange(added: Operation[], removed: Operation[], updated: Operation[]): void {
     if (this.kernel) {
       this.kernel.emit({
         type: 'queue-change',
         timestamp: Date.now(),
         queue: this.getAll(),
-        added: [], // TODO: track changes
-        removed: [],
-        updated: [],
+        added,
+        removed,
+        updated,
       })
     }
   }

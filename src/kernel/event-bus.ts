@@ -5,7 +5,7 @@ import type { EventType, KernelEvent, EventHandler, Unsubscribe } from '../types
  * Provides type-safe event handling with automatic cleanup.
  */
 export class EventBus {
-  private listeners: Map<EventType, Set<EventHandler<any>>>
+  private listeners: Map<EventType, Set<(event: KernelEvent) => void>>
   private anyListeners: Set<(event: KernelEvent) => void>
 
   constructor() {
@@ -36,7 +36,7 @@ export class EventBus {
     }
 
     const handlers = this.listeners.get(eventType)!
-    handlers.add(handler)
+    handlers.add(handler as (event: KernelEvent) => void)
 
     // Return unsubscribe function (closure over eventType and handler)
     return () => {
@@ -60,7 +60,7 @@ export class EventBus {
   off<E extends EventType>(eventType: E, handler: EventHandler<E>): void {
     const handlers = this.listeners.get(eventType)
     if (handlers) {
-      handlers.delete(handler)
+      handlers.delete(handler as (event: KernelEvent) => void)
       // Clean up empty sets
       if (handlers.size === 0) {
         this.listeners.delete(eventType)

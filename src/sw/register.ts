@@ -3,6 +3,15 @@
  * Provides helpers for registering and managing service workers.
  */
 
+function hasServiceWorker(): boolean {
+  return (
+    typeof navigator !== 'undefined' &&
+    navigator !== null &&
+    'serviceWorker' in navigator &&
+    !!navigator.serviceWorker
+  )
+}
+
 /**
  * Service worker registration options.
  */
@@ -60,7 +69,7 @@ export async function registerServiceWorker(
   options: SWRegistrationOptions = {}
 ): Promise<ServiceWorkerRegistration | null> {
   // Check if service workers are supported
-  if (!('serviceWorker' in navigator)) {
+  if (!hasServiceWorker()) {
     console.warn('Service Workers not supported in this browser')
     return null
   }
@@ -97,9 +106,9 @@ export async function registerServiceWorker(
       onUpdateFound?.(registration)
     })
 
-    // Auto-update check
+    // Auto-update check (the interval does not keep a Node.js process alive)
     if (autoUpdateInterval > 0) {
-      setInterval(
+      const timer = setInterval(
         () => {
           registration.update().catch((error) => {
             console.error('Failed to check for service worker updates:', error)
@@ -107,6 +116,7 @@ export async function registerServiceWorker(
         },
         autoUpdateInterval
       )
+      ;(timer as { unref?: () => void }).unref?.()
     }
 
     onRegistered?.(registration)
@@ -123,7 +133,7 @@ export async function registerServiceWorker(
  * Unregister a service worker.
  */
 export async function unregisterServiceWorker(): Promise<boolean> {
-  if (!('serviceWorker' in navigator)) {
+  if (!hasServiceWorker()) {
     return false
   }
 
@@ -140,7 +150,7 @@ export async function unregisterServiceWorker(): Promise<boolean> {
  * Wait for service worker to be ready.
  */
 export async function waitForServiceWorker(): Promise<ServiceWorkerRegistration | null> {
-  if (!('serviceWorker' in navigator)) {
+  if (!hasServiceWorker()) {
     return null
   }
 
@@ -156,7 +166,7 @@ export async function waitForServiceWorker(): Promise<ServiceWorkerRegistration 
  * Check if service worker is registered.
  */
 export async function isServiceWorkerRegistered(): Promise<boolean> {
-  if (!('serviceWorker' in navigator)) {
+  if (!hasServiceWorker()) {
     return false
   }
 
@@ -172,7 +182,7 @@ export async function isServiceWorkerRegistered(): Promise<boolean> {
  * Update service worker.
  */
 export async function updateServiceWorker(): Promise<ServiceWorkerRegistration | null> {
-  if (!('serviceWorker' in navigator)) {
+  if (!hasServiceWorker()) {
     return null
   }
 
@@ -190,7 +200,7 @@ export async function updateServiceWorker(): Promise<ServiceWorkerRegistration |
  * Skip waiting and activate new service worker immediately.
  */
 export function skipWaiting(): void {
-  if (!('serviceWorker' in navigator)) {
+  if (!hasServiceWorker()) {
     return
   }
 
@@ -201,7 +211,7 @@ export function skipWaiting(): void {
  * Claim clients for the active service worker.
  */
 export function claimClients(): void {
-  if (!('serviceWorker' in navigator)) {
+  if (!hasServiceWorker()) {
     return
   }
 

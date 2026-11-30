@@ -1,17 +1,18 @@
-// Service Worker utilities
-// TODO: Implement background sync helpers
+/**
+ * Service worker utilities.
+ *
+ * - Page side: `registerServiceWorker()` and friends.
+ * - Service worker side: `setupSWHandlers()`, `createDefaultSyncHandler()`,
+ *   `processSyncQueue()`.
+ */
+import { setupSWHandlers } from './handler'
+
+export * from './handler'
+export * from './register'
+export { SERVICE_WORKER_TEMPLATE, generateServiceWorker } from './template'
 
 /**
- * Service worker utilities will be implemented here.
- * For now, this is a placeholder to allow the build to succeed.
+ * @deprecated Use `setupSWHandlers()`. Kept as an alias: in 1.0.0 this export was a
+ * placeholder that only logged a warning.
  */
-
-export function registerSyncHandler() {
-  // TODO: Implement
-  console.warn('Service worker utilities not yet implemented')
-}
-
-export function processSyncQueue() {
-  // TODO: Implement
-  console.warn('Service worker utilities not yet implemented')
-}
+export const registerSyncHandler = setupSWHandlers

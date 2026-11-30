@@ -1,4 +1,5 @@
 import type { Plugin, SyncKit, Operation } from '../../types'
+import { base64ToBytes, bytesToBase64 } from '../../utils/base64'
 
 /**
  * Encryption options.
@@ -6,7 +7,7 @@ import type { Plugin, SyncKit, Operation } from '../../types'
 export interface EncryptionOptions {
   /**
    * Encryption key or passphrase.
-   * If a string is provided, it will be used to derive a key.
+   * A string is stretched into an AES-GCM key with PBKDF2 (SHA-256, 100k iterations).
    */
   key: string | CryptoKey
 
@@ -17,17 +18,26 @@ export interface EncryptionOptions {
   salt?: string
 
   /**
-   * Encrypt operations in storage.
+   * Encrypt operation payloads at rest (in the storage adapter).
    * @default true
    */
   encryptStorage?: boolean
 
   /**
-   * Encrypt operations before network transmission.
-   * Note: User's executor must handle encrypted payloads.
+   * Encrypt payloads handed to the executor.
+   * Note: User's executor (or server) must decrypt them.
    * @default false
    */
   encryptNetwork?: boolean
+}
+
+/**
+ * Encrypted payload envelope.
+ */
+export interface EncryptedPayload {
+  __encrypted: true
+  iv: string
+  data: string
 }
 
 /**
@@ -45,15 +55,28 @@ export interface EncryptionAPI {
   decrypt(encrypted: { iv: string; data: string }): Promise<unknown>
 
   /**
-   * Rotate encryption key.
+   * Rotate encryption key. Data already in storage keeps the old key until the queue
+   * is written again.
    */
   rotateKey(newKey: string | CryptoKey, newSalt?: string): Promise<void>
 }
 
+function isEncryptedPayload(value: unknown): value is EncryptedPayload {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    (value as EncryptedPayload).__encrypted === true &&
+    typeof (value as EncryptedPayload).iv === 'string' &&
+    typeof (value as EncryptedPayload).data === 'string'
+  )
+}
+
 /**
- * Encryption Plugin - encrypts operation payloads using AES-GCM.
- * Optional plugin (user must register manually).
- * Uses browser's built-in Web Crypto API.
+ * Encryption Plugin - encrypts operation payloads with AES-GCM (Web Crypto API).
+ * Optional plugin (user must register manually; pass it in `plugins` so the key is
+ * ready before the stored queue is loaded).
+ *
+ * Only `payload` is encrypted; resource, method and metadata stay readable.
  */
 export class EncryptionPlugin implements Plugin {
   name = 'encryption'
@@ -62,10 +85,12 @@ export class EncryptionPlugin implements Plugin {
 
   private options: Required<Omit<EncryptionOptions, 'salt'>> & Pick<EncryptionOptions, 'salt'>
   private cryptoKey?: CryptoKey
-  private encryptedOperations: Set<string> = new Set()
   api!: EncryptionAPI
 
   constructor(options: EncryptionOptions) {
+    if (!options || options.key === undefined || options.key === null || options.key === '') {
+      throw new Error('Encryption plugin requires a key')
+    }
     this.options = {
       key: options.key,
       salt: options.salt,
@@ -99,7 +124,6 @@ export class EncryptionPlugin implements Plugin {
   }
 
   async uninstall(): Promise<void> {
-    this.encryptedOperations.clear()
     this.cryptoKey = undefined
   }
 
@@ -107,70 +131,41 @@ export class EncryptionPlugin implements Plugin {
    * Plugin hooks.
    */
   hooks = {
-    /**
-     * Before adding to queue - encrypt if needed.
-     */
-    beforeQueue: async (operation: Operation): Promise<void> => {
-      if (!this.options.encryptStorage || this.encryptedOperations.has(operation.id)) {
-        return
+    /** Encrypt payloads before they are written to storage. */
+    beforePersist: async (operation: Operation): Promise<Operation> => {
+      if (!this.options.encryptStorage || isEncryptedPayload(operation.payload)) {
+        return operation
       }
+      return { ...operation, payload: await this.envelope(operation.payload) }
+    },
 
+    /** Decrypt payloads loaded from storage (fails loudly on a wrong key). */
+    afterLoad: async (operation: Operation): Promise<Operation> => {
+      if (!isEncryptedPayload(operation.payload)) {
+        return operation
+      }
       try {
-        const encrypted = await this.encrypt(operation.payload)
-        ;(operation as any).payload = {
-          __encrypted: true,
-          ...encrypted,
-        }
-        this.encryptedOperations.add(operation.id)
+        return { ...operation, payload: await this.decrypt(operation.payload) }
       } catch (error) {
-        console.error('Encryption failed:', error)
+        throw new Error(
+          `Could not decrypt stored operation '${operation.id}' (wrong key or salt?): ${
+            (error as Error)?.message ?? error
+          }`
+        )
       }
     },
 
-    /**
-     * Before sync - encrypt for network if enabled.
-     */
-    beforeSync: async (operation: Operation): Promise<boolean> => {
-      if (!this.options.encryptNetwork || this.encryptedOperations.has(operation.id)) {
-        return true
+    /** Encrypt the copy handed to the executor (queue stays in plaintext in memory). */
+    beforeExecute: async (operation: Operation): Promise<Operation> => {
+      if (!this.options.encryptNetwork || isEncryptedPayload(operation.payload)) {
+        return operation
       }
-
-      try {
-        const encrypted = await this.encrypt(operation.payload)
-        ;(operation as any).payload = {
-          __encrypted: true,
-          ...encrypted,
-        }
-        this.encryptedOperations.add(operation.id)
-      } catch (error) {
-        console.error('Encryption failed:', error)
-      }
-
-      return true
+      return { ...operation, payload: await this.envelope(operation.payload) }
     },
+  }
 
-    /**
-     * After sync - decrypt if needed.
-     */
-    afterSync: async (operation: Operation): Promise<void> => {
-      if (!this.encryptedOperations.has(operation.id)) {
-        return
-      }
-
-      try {
-        const payload = operation.payload as any
-        if (payload?.__encrypted) {
-          const decrypted = await this.decrypt({
-            iv: payload.iv,
-            data: payload.data,
-          })
-          ;(operation as any).payload = decrypted
-          this.encryptedOperations.delete(operation.id)
-        }
-      } catch (error) {
-        console.error('Decryption failed:', error)
-      }
-    },
+  private async envelope(payload: unknown): Promise<EncryptedPayload> {
+    return { __encrypted: true, ...(await this.encrypt(payload)) }
   }
 
   /**
@@ -215,23 +210,14 @@ export class EncryptionPlugin implements Plugin {
     // Generate random IV
     const iv = crypto.getRandomValues(new Uint8Array(12))
 
-    // Serialize payload
-    const encoder = new TextEncoder()
-    const data = encoder.encode(JSON.stringify(payload))
+    // Serialize payload (undefined is stored as null)
+    const data = new TextEncoder().encode(JSON.stringify(payload ?? null))
 
-    // Encrypt
-    const encrypted = await crypto.subtle.encrypt(
-      {
-        name: 'AES-GCM',
-        iv,
-      },
-      this.cryptoKey,
-      data
-    )
+    const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, this.cryptoKey, data)
 
     return {
-      iv: this.arrayBufferToBase64(iv),
-      data: this.arrayBufferToBase64(new Uint8Array(encrypted)),
+      iv: bytesToBase64(iv),
+      data: bytesToBase64(new Uint8Array(encrypted)),
     }
   }
 
@@ -244,24 +230,16 @@ export class EncryptionPlugin implements Plugin {
       throw new Error('Encryption key not initialized')
     }
 
-    // Decode IV and data
-    const iv = this.base64ToArrayBuffer(encrypted.iv)
-    const data = this.base64ToArrayBuffer(encrypted.data)
+    const iv = base64ToBytes(encrypted.iv)
+    const data = base64ToBytes(encrypted.data)
 
-    // Decrypt
     const decrypted = await crypto.subtle.decrypt(
-      {
-        name: 'AES-GCM',
-        iv: iv.buffer as BufferSource,
-      },
+      { name: 'AES-GCM', iv: iv as BufferSource },
       this.cryptoKey,
-      data.buffer as BufferSource
+      data as BufferSource
     )
 
-    // Parse JSON
-    const decoder = new TextDecoder()
-    const json = decoder.decode(decrypted)
-    return JSON.parse(json)
+    return JSON.parse(new TextDecoder().decode(decrypted))
   }
 
   /**
@@ -269,7 +247,6 @@ export class EncryptionPlugin implements Plugin {
    * @private
    */
   private async rotateKey(newKey: string | CryptoKey, newSalt?: string): Promise<void> {
-    // Derive new key if string
     if (typeof newKey === 'string') {
       if (!newSalt) {
         throw new Error('Salt is required when using passphrase-based encryption')
@@ -279,47 +256,7 @@ export class EncryptionPlugin implements Plugin {
     } else {
       this.cryptoKey = newKey
     }
-
-    // Update options
     this.options.key = newKey
-
-    // Note: Existing encrypted data will need to be re-encrypted with the new key
-    // This is left to the user to handle via decrypt/encrypt operations
-  }
-
-  /**
-   * Convert ArrayBuffer to base64 string.
-   * @private
-   */
-  private arrayBufferToBase64(buffer: Uint8Array): string {
-    let binary = ''
-    const bytes = new Uint8Array(buffer)
-    const len = bytes.byteLength
-
-    for (let i = 0; i < len; i++) {
-      const byte = bytes[i]
-      if (byte !== undefined) {
-        binary += String.fromCharCode(byte)
-      }
-    }
-
-    return btoa(binary)
-  }
-
-  /**
-   * Convert base64 string to ArrayBuffer.
-   * @private
-   */
-  private base64ToArrayBuffer(base64: string): Uint8Array {
-    const binary = atob(base64)
-    const len = binary.length
-    const bytes = new Uint8Array(len)
-
-    for (let i = 0; i < len; i++) {
-      bytes[i] = binary.charCodeAt(i)
-    }
-
-    return bytes
   }
 }
 

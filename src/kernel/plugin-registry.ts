@@ -68,7 +68,7 @@ export class PluginRegistry {
       // Rollback if install fails
       this.plugins.delete(plugin.name)
       wrapper.unsubscribes.forEach((unsub) => unsub())
-      throw new Error(`Failed to install plugin '${plugin.name}': ${error}`)
+      throw new Error(`Failed to install plugin '${plugin.name}': ${(error as Error)?.message ?? String(error)}`)
     }
   }
 
@@ -193,30 +193,44 @@ export class PluginRegistry {
    */
   private registerHooks(plugin: Plugin, wrapper: PluginWrapper): void {
     const hooks = plugin.hooks!
+    // Hook errors (sync or async) are reported, never thrown into the emitter
+    const safely = (name: string, fn: () => unknown) => {
+      const report = (error: unknown) =>
+        console.error(`[synckit] Error in ${name} hook of plugin '${plugin.name}':`, error)
+      try {
+        const result = fn()
+        if (result && typeof (result as Promise<unknown>).then === 'function') {
+          ;(result as Promise<unknown>).then(undefined, report)
+        }
+      } catch (error) {
+        report(error)
+      }
+    }
 
     // Map hooks to events
-    if (hooks.onOnline) {
-      const unsub = this.kernel.on('online', hooks.onOnline as any)
-      wrapper.unsubscribes.push(unsub)
+    const { onOnline, onOffline, onQueueChange, onStatusChange } = hooks
+    if (onOnline) {
+      wrapper.unsubscribes.push(this.kernel.on('online', () => safely('onOnline', onOnline)))
     }
 
-    if (hooks.onOffline) {
-      const unsub = this.kernel.on('offline', hooks.onOffline as any)
-      wrapper.unsubscribes.push(unsub)
+    if (onOffline) {
+      wrapper.unsubscribes.push(this.kernel.on('offline', () => safely('onOffline', onOffline)))
     }
 
-    if (hooks.onQueueChange) {
-      const unsub = this.kernel.on('queue-change', (event) => {
-        hooks.onQueueChange!(event.queue)
-      })
-      wrapper.unsubscribes.push(unsub)
+    if (onQueueChange) {
+      wrapper.unsubscribes.push(
+        this.kernel.on('queue-change', (event) =>
+          safely('onQueueChange', () => onQueueChange(event.queue))
+        )
+      )
     }
 
-    if (hooks.onStatusChange) {
-      const unsub = this.kernel.on('status-change', (event) => {
-        hooks.onStatusChange!(event.status)
-      })
-      wrapper.unsubscribes.push(unsub)
+    if (onStatusChange) {
+      wrapper.unsubscribes.push(
+        this.kernel.on('status-change', (event) =>
+          safely('onStatusChange', () => onStatusChange(event.status))
+        )
+      )
     }
 
     // Note: beforePush, afterPush, beforeSync, afterSync, beforeRetry, onConflict
