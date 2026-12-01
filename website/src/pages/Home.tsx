@@ -30,7 +30,7 @@ export function Home() {
               </Link>
             </Button>
             <Button size="lg" variant="outline" asChild className="border-neutral-700 hover:bg-neutral-800 hover:border-emerald-500 font-mono uppercase">
-              <a href="https://github.com/ersinkoc/synckit" target="_blank" rel="noreferrer">
+              <a href="https://github.com/ersinkoc/SyncKit" target="_blank" rel="noreferrer">
                 View on GitHub
               </a>
             </Button>
@@ -86,32 +86,32 @@ export function Home() {
           <FeatureCard
             icon={<Zap className="h-10 w-10 text-purple-600" />}
             title="Zero Dependencies"
-            description="Pure TypeScript implementation using only browser APIs. No external dependencies."
+            description="No runtime dependencies. Built on platform APIs; React, Vue and Svelte are optional peer dependencies."
           />
           <FeatureCard
             icon={<Shield className="h-10 w-10 text-purple-600" />}
             title="Type-Safe"
-            description="Full TypeScript support with strict mode. Generic types for payload and results."
+            description="Written in strict TypeScript, with generic payload and result types and typed events."
           />
           <FeatureCard
             icon={<Package className="h-10 w-10 text-purple-600" />}
-            title="Tiny Bundle"
-            description="Core is only 251 bytes! Tree-shakeable architecture keeps your bundle small."
+            title="Small Footprint"
+            description="createSyncKit with its core plugins is about 11 KB minified + gzipped. Optional plugins, service worker helpers and framework adapters are separate entry points."
           />
           <FeatureCard
             icon={<Blocks className="h-10 w-10 text-purple-600" />}
             title="Plugin Architecture"
-            description="Micro-kernel with plugin system. Extend functionality with optional plugins."
+            description="Micro-kernel with lifecycle hooks. Add batching, encryption, compression, background sync and more as plugins."
           />
           <FeatureCard
             icon={<Wifi className="h-10 w-10 text-purple-600" />}
             title="Offline-First"
-            description="Queue operations offline, sync automatically when connection restored."
+            description="Queue operations offline and sync automatically when the connection returns, with retries and conflict resolution."
           />
           <FeatureCard
             icon={<Database className="h-10 w-10 text-purple-600" />}
-            title="IndexedDB Storage"
-            description="Persistent storage with IndexedDB. Fallback to localStorage available."
+            title="Persistent Queue"
+            description="The queue survives reloads in IndexedDB (default), localStorage, memory or your own storage adapter."
           />
         </div>
       </section>

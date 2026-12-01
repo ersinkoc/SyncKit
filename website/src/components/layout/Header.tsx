@@ -41,7 +41,7 @@ export function Header() {
               {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
             </Button>
             <Button variant="ghost" size="icon" asChild className="hover:bg-emerald-500/10 hover:text-emerald-400">
-              <a href="https://github.com/ersinkoc/synckit" target="_blank" rel="noreferrer">
+              <a href="https://github.com/ersinkoc/SyncKit" target="_blank" rel="noreferrer">
                 <Github className="h-5 w-5" />
               </a>
             </Button>

@@ -63,146 +63,194 @@ function CoreAPIContent({ searchQuery }: { searchQuery: string }) {
     {
       name: 'createSyncKit',
       category: 'Function',
-      description: 'Creates and initializes a new SyncKit instance',
-      signature: 'createSyncKit<T, R>(config: SyncKitConfig<T, R>): SyncKit<T, R>',
+      description: 'Creates a SyncKit instance and registers the core plugins. Call init() before using it.',
+      signature: 'createSyncKit<TPayload = unknown, TResult = unknown>(config: SyncKitConfig<TPayload, TResult>): SyncKit<TPayload, TResult>',
       params: [
-        { name: 'config', type: 'SyncKitConfig<T, R>', desc: 'Configuration object' },
+        { name: 'config', type: 'SyncKitConfig<TPayload, TResult>', desc: 'Configuration object (see SyncKitConfig)' },
       ],
-      returns: 'SyncKit instance',
-      example: `const sync = createSyncKit({
+      returns: 'SyncKit instance (not yet initialized)',
+      example: `import { createSyncKit } from '@oxog/synckit'
+
+const sync = createSyncKit({
   name: 'my-app',
   storage: 'indexeddb',
   executor: async (op) => {
     const res = await fetch(\`/api/\${op.resource}\`, {
       method: op.method,
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(op.payload)
     })
+    if (!res.ok) throw Object.assign(new Error(\`HTTP \${res.status}\`), { status: res.status })
     return res.json()
   }
-})`
+})
+
+await sync.init()`
     },
     {
       name: 'SyncKit',
       category: 'Interface',
-      description: 'Main SyncKit instance interface',
-      signature: 'interface SyncKit<T = any, R = any>',
+      description: 'The instance returned by createSyncKit (implemented by SyncKitKernel)',
+      signature: 'interface SyncKit<TPayload = unknown, TResult = unknown>',
       methods: [
-        { name: 'init()', returns: 'Promise<void>', desc: 'Initialize the sync engine' },
-        { name: 'push(operation)', returns: 'string', desc: 'Push an operation to the queue' },
-        { name: 'remove(id)', returns: 'void', desc: 'Remove an operation by ID' },
-        { name: 'clear()', returns: 'void', desc: 'Clear all pending operations' },
-        { name: 'retry(id)', returns: 'void', desc: 'Retry a specific operation' },
-        { name: 'retryAll()', returns: 'void', desc: 'Retry all failed operations' },
-        { name: 'pause()', returns: 'void', desc: 'Pause syncing' },
-        { name: 'resume()', returns: 'void', desc: 'Resume syncing' },
-        { name: 'on(event, handler)', returns: 'Unsubscribe', desc: 'Subscribe to events' },
+        { name: 'init()', returns: 'Promise<void>', desc: 'Load the queue from storage and start network monitoring. Required before push().' },
+        { name: 'destroy()', returns: 'Promise<void>', desc: 'Stop timers and listeners, wait for pending writes and close storage' },
+        { name: 'push(operation)', returns: 'PushResult', desc: 'Queue an operation; returns { operationId, optimisticId, rollback }' },
+        { name: 'batch(batchId, operations)', returns: 'string', desc: 'Queue several operations with the same batchId' },
+        { name: 'remove(operationId)', returns: 'boolean', desc: 'Remove an operation; false if it was not queued' },
+        { name: 'clear()', returns: 'void', desc: 'Remove all operations' },
+        { name: 'getQueue()', returns: 'Operation[]', desc: 'Operations still in the queue (successful ones are removed)' },
+        { name: 'getOperation(id)', returns: 'Operation | undefined', desc: 'Get one queued operation' },
+        { name: 'getStatus()', returns: 'QueueStatus', desc: '{ pending, syncing, failed, total, isProcessing, isPaused, isOnline }' },
+        { name: 'isPending(operationId)', returns: 'boolean', desc: 'Whether the operation has status pending' },
+        { name: 'sync()', returns: 'Promise<SyncResult[]>', desc: 'Send pending operations now; concurrent calls share one run' },
+        { name: 'retry(operationId)', returns: 'Promise<SyncResult>', desc: 'Send one queued operation now (rejects if it is not queued)' },
+        { name: 'retryAll()', returns: 'Promise<SyncResult[]>', desc: 'Send all failed operations now' },
+        { name: 'requeue(operationId)', returns: 'boolean', desc: 'Move a failed, cancelled or conflict operation back to pending' },
+        { name: 'resolveConflict(operationId, resolution)', returns: 'boolean', desc: "Resolve an operation waiting for a manual decision ('server', 'client' or { merged })" },
+        { name: 'pause() / resume()', returns: 'void', desc: 'Stop / restart sending; push() keeps queueing while paused' },
+        { name: 'isPaused() / isOnline()', returns: 'boolean', desc: 'Current state' },
+        { name: 'setOnline(online)', returns: 'void', desc: 'Override the network state (emits online/offline; useful in tests)' },
+        { name: 'on(event, handler)', returns: 'Unsubscribe', desc: 'Subscribe to one event type' },
         { name: 'onAny(handler)', returns: 'Unsubscribe', desc: 'Subscribe to all events' },
+        { name: 'off(event, handler)', returns: 'void', desc: 'Unsubscribe a handler' },
+        { name: 'register(plugin) / unregister(name)', returns: 'Promise<void>', desc: 'Add or remove a plugin at runtime' },
+        { name: 'getPlugin(name) / listPlugins()', returns: 'Plugin | undefined / PluginInfo[]', desc: 'Inspect registered plugins' },
+        { name: 'configure(options) / getOptions()', returns: 'void / SyncKitConfig', desc: 'Update or read the configuration at runtime' },
       ],
-      example: `await sync.init()
-
-const opId = sync.push({
+      example: `// after await sync.init()
+const { operationId } = sync.push({
   resource: 'todos',
   method: 'POST',
   payload: { title: 'Buy groceries' }
 })
 
 sync.on('sync-success', (event) => {
-  console.log('Synced:', event.data)
-})`
+  console.log('Synced', event.operation.id, event.result)
+})
+
+const results = await sync.sync()
+console.log(results.map((r) => \`\${r.operationId}: \${r.success}\`))`
     },
     {
       name: 'SyncKitConfig',
       category: 'Interface',
       description: 'Configuration options for creating a SyncKit instance',
-      signature: 'interface SyncKitConfig<T = any, R = any>',
+      signature: 'interface SyncKitConfig<TPayload = unknown, TResult = unknown>',
       properties: [
-        { name: 'name', type: 'string', required: true, desc: 'Unique name for this instance' },
-        { name: 'executor', type: '(op: Operation<T>) => Promise<R>', required: true, desc: 'Function to execute operations' },
-        { name: 'storage', type: "'indexeddb' | 'localstorage'", required: false, desc: 'Storage backend (default: indexeddb)' },
-        { name: 'maxRetries', type: 'number', required: false, desc: 'Maximum retry attempts (default: 3)' },
-        { name: 'retryDelay', type: 'number', required: false, desc: 'Base retry delay in ms (default: 1000)' },
-        { name: 'backoffStrategy', type: "'exponential' | 'linear' | 'fibonacci' | Function", required: false, desc: 'Backoff strategy (default: exponential)' },
-        { name: 'conflictStrategy', type: "'last-write-wins' | 'server-wins' | 'client-wins' | 'manual' | Function", required: false, desc: 'Conflict resolution strategy' },
-        { name: 'syncOnReconnect', type: 'boolean', required: false, desc: 'Sync when going online (default: true)' },
-        { name: 'plugins', type: 'Plugin[]', required: false, desc: 'Additional plugins to register' },
+        { name: 'name', type: 'string', required: true, desc: 'Instance name; namespaces the stored queue (IndexedDB database synckit-<name>)' },
+        { name: 'executor', type: '(operation: Operation<TPayload>) => Promise<TResult>', required: true, desc: 'Sends one operation. Throw (ideally with a status) on failure.' },
+        { name: 'storage', type: "'indexeddb' | 'localstorage' | 'memory' | StorageAdapter", required: false, desc: "Queue storage (default: 'indexeddb')" },
+        { name: 'retry', type: 'Partial<RetryOptions>', required: false, desc: "{ maxAttempts: 5, backoff: 'exponential', baseDelay: 1000, maxDelay: 30000, jitter: false, jitterFactor: 0.1, retryOn? } (defaults shown)" },
+        { name: 'conflictStrategy', type: "'last-write-wins' | 'server-wins' | 'client-wins' | 'manual' | 'custom'", required: false, desc: "Conflict resolution strategy (default: 'last-write-wins')" },
+        { name: 'onConflict', type: '(conflict: ConflictData) => Promise<ConflictResolution>', required: false, desc: "Custom resolver; given alone it selects the 'custom' strategy" },
+        { name: 'plugins', type: 'Plugin[]', required: false, desc: 'Optional plugins to register' },
+        { name: 'autoSync', type: 'boolean', required: false, desc: 'Sync after push(), init(), resume() and when going online (default: true)' },
+        { name: 'syncInterval', type: 'number', required: false, desc: 'Also sync every N ms while online (default: 0 = off)' },
       ],
-      example: `const config: SyncKitConfig = {
+      example: `import type { SyncKitConfig } from '@oxog/synckit'
+
+const config: SyncKitConfig = {
   name: 'my-app',
   executor: myExecutor,
-  maxRetries: 5,
-  retryDelay: 2000,
-  backoffStrategy: 'exponential',
+  retry: { maxAttempts: 5, baseDelay: 2000, backoff: 'exponential' },
   conflictStrategy: 'last-write-wins'
 }`
     },
     {
+      name: 'OperationInput',
+      category: 'Interface',
+      description: 'Argument of push()',
+      signature: 'interface OperationInput<TPayload = unknown>',
+      properties: [
+        { name: 'resource', type: 'string', required: true, desc: "Resource path, e.g. 'posts' or 'users/123'" },
+        { name: 'method', type: 'string', required: true, desc: 'HTTP method or custom action' },
+        { name: 'payload', type: 'TPayload', required: true, desc: 'Data to send' },
+        { name: 'id', type: 'string', required: false, desc: 'Custom id; pushing an id that is already queued returns the queued operation (idempotency key)' },
+        { name: 'priority', type: "'critical' | 'high' | 'normal' | 'low'", required: false, desc: "Default 'normal'; waiting operations are sent by priority, FIFO within a priority" },
+        { name: 'optimistic', type: 'boolean', required: false, desc: 'Marks the push as optimistic (push event flag, optimisticId in the result)' },
+        { name: 'metadata', type: 'Record<string, unknown>', required: false, desc: 'Custom metadata (version / etag are used for conflict detection)' },
+        { name: 'onSuccess', type: '(result: unknown) => void', required: false, desc: 'Called once the operation succeeded (kept in memory only)' },
+        { name: 'onError', type: '(error: Error) => void', required: false, desc: 'Called for every failed attempt (kept in memory only)' },
+      ],
+      example: `const { operationId, optimisticId, rollback } = sync.push({
+  resource: 'posts/123',
+  method: 'PUT',
+  payload: { title: 'Updated' },
+  priority: 'high',
+  metadata: { version: 3 },
+  onSuccess: (result) => console.log('Saved', result)
+})`
+    },
+    {
       name: 'Operation',
       category: 'Interface',
-      description: 'Represents a sync operation',
-      signature: 'interface Operation<T = any>',
+      description: 'A queued operation',
+      signature: 'interface Operation<TPayload = unknown>',
       properties: [
-        { name: 'id', type: 'string', required: true, desc: 'Unique operation ID (auto-generated)' },
-        { name: 'resource', type: 'string', required: true, desc: 'Resource identifier' },
-        { name: 'method', type: 'string', required: true, desc: 'HTTP method (GET, POST, PUT, DELETE, etc.)' },
-        { name: 'payload', type: 'T', required: false, desc: 'Operation payload' },
-        { name: 'priority', type: 'number', required: false, desc: 'Priority level (0-2, default: 1)' },
-        { name: 'status', type: "'pending' | 'syncing' | 'success' | 'error'", required: true, desc: 'Current status' },
-        { name: 'retryCount', type: 'number', required: true, desc: 'Number of retry attempts' },
-        { name: 'createdAt', type: 'number', required: true, desc: 'Creation timestamp' },
-        { name: 'updatedAt', type: 'number', required: true, desc: 'Last update timestamp' },
-        { name: 'error', type: 'Error', required: false, desc: 'Error if sync failed' },
+        { name: 'id', type: 'string', required: true, desc: 'Operation id (generated unless given)' },
+        { name: 'resource / method / payload', type: 'string / string / TPayload', required: true, desc: 'From the OperationInput' },
+        { name: 'priority', type: "'critical' | 'high' | 'normal' | 'low'", required: true, desc: 'Priority level' },
+        { name: 'status', type: "'pending' | 'syncing' | 'success' | 'failed' | 'conflict' | 'cancelled'", required: true, desc: 'Current status' },
+        { name: 'attempts', type: 'number', required: true, desc: 'Number of attempts made' },
+        { name: 'createdAt / updatedAt', type: 'number', required: true, desc: 'Timestamps (ms)' },
+        { name: 'lastAttempt', type: 'number | null', required: true, desc: 'Time of the last attempt' },
+        { name: 'lastError', type: 'string | null', required: true, desc: 'Message of the last error' },
+        { name: 'batchId', type: 'string | null', required: true, desc: 'Batch identifier (batch())' },
+        { name: 'metadata', type: 'Record<string, unknown>', required: true, desc: 'Custom metadata; metadata.conflict holds conflict bookkeeping' },
+        { name: 'seq', type: 'number', required: false, desc: 'Enqueue sequence (keeps FIFO order across reloads)' },
+        { name: 'nextRetryAt', type: 'number | null', required: false, desc: 'When the next automatic retry is scheduled' },
       ],
-      example: `const operation: Operation = {
-  id: 'op_abc123',
-  resource: 'todos',
-  method: 'POST',
-  payload: { title: 'Buy groceries' },
-  priority: 1,
-  status: 'pending',
-  retryCount: 0,
-  createdAt: Date.now(),
-  updatedAt: Date.now()
+      example: `const op = sync.getOperation(operationId)
+if (op?.status === 'failed') {
+  console.log(\`\${op.attempts} attempts, last error: \${op.lastError}\`)
+  if (op.nextRetryAt) console.log('next retry at', new Date(op.nextRetryAt))
 }`
     },
     {
       name: 'KernelEvent',
       category: 'Interface',
-      description: 'Event emitted by the kernel',
-      signature: 'interface KernelEvent',
+      description: 'Union of all events; every event has type and timestamp',
+      signature: 'type KernelEvent = PushEvent | SyncSuccessEvent | SyncErrorEvent | ConflictEvent | ...',
       properties: [
-        { name: 'type', type: 'string', required: true, desc: 'Event type' },
-        { name: 'data', type: 'any', required: false, desc: 'Event data' },
+        { name: 'type', type: 'EventType', required: true, desc: 'Event type (see list below)' },
         { name: 'timestamp', type: 'number', required: true, desc: 'Event timestamp' },
       ],
       events: [
-        { name: 'init', desc: 'Kernel initialized' },
-        { name: 'push', desc: 'Operation pushed to queue' },
-        { name: 'sync-start', desc: 'Sync started for operation' },
-        { name: 'sync-success', desc: 'Operation synced successfully' },
-        { name: 'sync-error', desc: 'Sync failed' },
-        { name: 'retry', desc: 'Operation retry scheduled' },
-        { name: 'conflict', desc: 'Conflict detected' },
-        { name: 'network-online', desc: 'Device went online' },
-        { name: 'network-offline', desc: 'Device went offline' },
+        { name: 'push', desc: '{ operation, optimistic }: operation added' },
+        { name: 'remove / clear', desc: '{ operationId } / -: operation removed, queue cleared' },
+        { name: 'sync-start', desc: '{ operation }: attempt started' },
+        { name: 'sync-success', desc: '{ operation, result, duration }' },
+        { name: 'sync-error', desc: '{ operation, error, willRetry, attempt }' },
+        { name: 'retry', desc: '{ operation, attempt, nextRetryAt }: automatic retry scheduled; attempt is the number of the upcoming attempt' },
+        { name: 'conflict', desc: '{ operation, serverData, localData, resolution }: resolution is null while waiting for a manual decision' },
+        { name: 'queue-change', desc: '{ queue, added, removed, updated }' },
+        { name: 'status-change', desc: '{ status, previousStatus }' },
+        { name: 'online / offline', desc: 'Network status changed' },
+        { name: 'pause / resume', desc: 'Queue processing paused / resumed' },
+        { name: 'batch-start / batch-complete', desc: '{ batchId, operations } / { batchId, results, allSuccessful } (batching plugin)' },
+        { name: 'storage-error', desc: '{ error }: persisting or loading the queue failed' },
       ],
-      example: `sync.on('sync-success', (event) => {
-  console.log(event.type)      // 'sync-success'
-  console.log(event.data)      // { operation, result }
-  console.log(event.timestamp) // 1234567890
+      example: `sync.on('sync-error', (event) => {
+  console.log(event.type)       // 'sync-error'
+  console.log(event.attempt)    // 1, 2, ...
+  console.log(event.willRetry)  // true if an automatic retry is scheduled
+  console.log(event.timestamp)  // Date.now() when emitted
 })`
     },
     {
-      name: 'generateId',
-      category: 'Function',
-      description: 'Generate a sortable unique ID',
-      signature: 'generateId(prefix?: string): string',
-      params: [
-        { name: 'prefix', type: 'string', desc: 'Optional prefix (default: "op")' },
-      ],
-      returns: 'Unique ID string',
-      example: `import { generateId } from '@oxog/synckit/utils'
+      name: 'memoryStorage / VERSION / SyncKitKernel',
+      category: 'Export',
+      description: 'Other exports of @oxog/synckit: core plugin factories (queueManager, networkMonitor, indexedDBStorage, memoryStorage, retryEngine, conflictResolver), the kernel class and the version string',
+      signature: "VERSION: string  // '1.1.0'",
+      example: `import { VERSION, createSyncKit } from '@oxog/synckit'
 
-const id = generateId('todo') // 'todo_abc123_xyz789'`
+console.log(VERSION) // '1.1.0'
+
+// In tests: nothing is persisted, and the network state is set by hand
+const sync = createSyncKit({ name: 'test', storage: 'memory', executor: async () => ({ ok: true }) })
+await sync.init()
+sync.setOnline(false)`
     },
   ]
 
@@ -334,140 +382,165 @@ const id = generateId('todo') // 'todo_abc123_xyz789'`
 function PluginsAPIContent({ searchQuery }: { searchQuery: string }) {
   const plugins = [
     {
-      name: 'createCompressionPlugin',
-      description: 'Enable gzip/deflate compression for operations',
-      signature: 'createCompressionPlugin(options?: CompressionOptions): Plugin',
+      name: 'compressionPlugin',
+      description: 'Compresses operation payloads at rest with CompressionStream (gzip/deflate)',
+      signature: 'compressionPlugin(options?: CompressionOptions): CompressionPlugin',
       options: [
         { name: 'algorithm', type: "'gzip' | 'deflate'", default: "'gzip'", desc: 'Compression algorithm' },
+        { name: 'threshold', type: 'number', default: '1024', desc: 'Only compress payloads whose JSON is at least this many bytes' },
+        { name: 'compressStorage', type: 'boolean', default: 'true', desc: 'Compress payloads in the storage adapter' },
+        { name: 'compressNetwork', type: 'boolean', default: 'false', desc: 'Also compress the copy handed to the executor (your server must decompress it)' },
       ],
-      example: `import { createCompressionPlugin } from '@oxog/synckit/plugins'
+      example: `import { createSyncKit } from '@oxog/synckit'
+import { compressionPlugin } from '@oxog/synckit/plugins'
 
 const sync = createSyncKit({
   name: 'my-app',
   executor: myExecutor,
-  plugins: [
-    createCompressionPlugin({ algorithm: 'gzip' })
-  ]
-})`
+  plugins: [compressionPlugin({ algorithm: 'gzip', threshold: 1024 })]
+})
+await sync.init() // stored payloads are decompressed on load`
     },
     {
-      name: 'createEncryptionPlugin',
-      description: 'Encrypt operations using AES-GCM',
-      signature: 'createEncryptionPlugin(options: EncryptionOptions): Plugin',
+      name: 'encryptionPlugin',
+      description: 'Encrypts operation payloads at rest with AES-GCM',
+      signature: 'encryptionPlugin(options: EncryptionOptions): EncryptionPlugin',
       options: [
-        { name: 'key', type: 'CryptoKey | string', required: true, desc: 'Encryption key or password' },
-        { name: 'algorithm', type: "'AES-GCM'", default: "'AES-GCM'", desc: 'Encryption algorithm' },
+        { name: 'key', type: 'string | CryptoKey', required: true, desc: 'A CryptoKey, or a passphrase stretched with PBKDF2 (SHA-256, 100k iterations)' },
+        { name: 'salt', type: 'string', desc: 'Required when key is a passphrase; should be unique per application' },
+        { name: 'encryptStorage', type: 'boolean', default: 'true', desc: 'Encrypt payloads in the storage adapter' },
+        { name: 'encryptNetwork', type: 'boolean', default: 'false', desc: 'Also encrypt the copy handed to the executor (your server must decrypt it)' },
       ],
-      example: `import { createEncryptionPlugin } from '@oxog/synckit/plugins'
+      example: `import { createSyncKit } from '@oxog/synckit'
+import { encryptionPlugin } from '@oxog/synckit/plugins'
 
 const sync = createSyncKit({
   name: 'my-app',
   executor: myExecutor,
-  plugins: [
-    createEncryptionPlugin({
-      key: 'your-secret-key'
-    })
-  ]
-})`
+  plugins: [encryptionPlugin({ key: 'user-passphrase', salt: 'my-app-salt' })]
+})
+await sync.init() // rejects if stored data cannot be decrypted with this key`
     },
     {
-      name: 'createBatchingPlugin',
-      description: 'Batch multiple operations together',
-      signature: 'createBatchingPlugin(options?: BatchingOptions): Plugin',
+      name: 'batchingPlugin',
+      description: 'Groups pending operations and sends each group in one request',
+      signature: 'batchingPlugin(options?: BatchingOptions): BatchingPlugin',
       options: [
-        { name: 'batchSize', type: 'number', default: '10', desc: 'Maximum operations per batch' },
-        { name: 'batchDelay', type: 'number', default: '1000', desc: 'Delay before processing batch (ms)' },
+        { name: 'maxBatchSize', type: 'number', default: '10', desc: 'Maximum operations per batch' },
+        { name: 'batchWindow', type: 'number', default: '1000', desc: 'Delay (ms) after push() before the automatic sync starts, to collect operations' },
+        { name: 'groupByResource', type: 'boolean', default: 'true', desc: 'Only batch operations of the same resource together' },
+        { name: 'batchExecutor', type: '(operations: Operation[]) => Promise<unknown[]>', desc: 'Resolve with one result per operation (an Error marks that operation failed). Without it, batch members are sent one by one.' },
+        { name: 'errorStrategy', type: "'partial' | 'all-or-nothing'", default: "'partial'", desc: 'Whether one failed operation fails the whole batch' },
       ],
-      example: `import { createBatchingPlugin } from '@oxog/synckit/plugins'
+      example: `import { createSyncKit } from '@oxog/synckit'
+import { batchingPlugin } from '@oxog/synckit/plugins'
 
 const sync = createSyncKit({
   name: 'my-app',
   executor: myExecutor,
   plugins: [
-    createBatchingPlugin({
-      batchSize: 5,
-      batchDelay: 2000
-    })
-  ]
-})`
-    },
-    {
-      name: 'createBackgroundSyncPlugin',
-      description: 'Enable Service Worker Background Sync API',
-      signature: 'createBackgroundSyncPlugin(options?: BackgroundSyncOptions): Plugin',
-      options: [
-        { name: 'tag', type: 'string', default: "'synckit-sync'", desc: 'Background sync tag' },
-      ],
-      example: `import { createBackgroundSyncPlugin } from '@oxog/synckit/plugins'
-
-const sync = createSyncKit({
-  name: 'my-app',
-  executor: myExecutor,
-  plugins: [
-    createBackgroundSyncPlugin({
-      tag: 'my-sync-tag'
-    })
-  ]
-})`
-    },
-    {
-      name: 'createSyncUIPlugin',
-      description: 'Debug panel for monitoring sync activity',
-      signature: 'createSyncUIPlugin(options?: SyncUIOptions): Plugin',
-      options: [
-        { name: 'position', type: "'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'", default: "'bottom-right'", desc: 'Panel position' },
-      ],
-      example: `import { createSyncUIPlugin } from '@oxog/synckit/plugins'
-
-const sync = createSyncKit({
-  name: 'my-app',
-  executor: myExecutor,
-  plugins: [
-    createSyncUIPlugin({
-      position: 'bottom-right'
-    })
-  ]
-})`
-    },
-    {
-      name: 'createAnalyticsPlugin',
-      description: 'Track sync metrics and performance',
-      signature: 'createAnalyticsPlugin(options?: AnalyticsOptions): Plugin',
-      options: [
-        { name: 'onMetric', type: '(metric: Metric) => void', required: false, desc: 'Callback for metric events' },
-      ],
-      example: `import { createAnalyticsPlugin } from '@oxog/synckit/plugins'
-
-const sync = createSyncKit({
-  name: 'my-app',
-  executor: myExecutor,
-  plugins: [
-    createAnalyticsPlugin({
-      onMetric: (metric) => {
-        console.log('Metric:', metric)
+    batchingPlugin({
+      maxBatchSize: 5,
+      batchWindow: 2000,
+      batchExecutor: async (operations) => {
+        const res = await fetch('/api/batch', { method: 'POST', body: JSON.stringify(operations) })
+        return res.json() // one result per operation, same order
       }
     })
   ]
 })`
     },
     {
-      name: 'createLocalStoragePlugin',
-      description: 'Use localStorage as storage backend',
-      signature: 'createLocalStoragePlugin(options?: LocalStorageOptions): Plugin',
+      name: 'backgroundSyncPlugin',
+      description: 'Registers a Background Sync tag when an operation is pushed offline or an attempt fails, and syncs when the service worker posts SYNC_NOW',
+      signature: 'backgroundSyncPlugin(options?: BackgroundSyncOptions): BackgroundSyncPlugin',
       options: [
-        { name: 'prefix', type: 'string', default: "'synckit'", desc: 'localStorage key prefix' },
+        { name: 'swRegistration', type: 'ServiceWorkerRegistration', desc: 'Registration to use for sync.register()' },
+        { name: 'tagPrefix', type: 'string', default: "'synckit-sync'", desc: 'Sync tag (must match setupSWHandlers({ tagPrefix }))' },
+        { name: 'autoRegister', type: 'boolean', default: 'true', desc: 'Register the tag automatically' },
+        { name: 'periodicSync', type: 'boolean', default: 'false', desc: 'Also register Periodic Background Sync' },
+        { name: 'periodicInterval', type: 'number', default: '3600000', desc: 'Periodic sync interval (ms)' },
       ],
-      example: `import { createLocalStoragePlugin } from '@oxog/synckit/plugins'
+      example: `import { createSyncKit } from '@oxog/synckit'
+import { backgroundSyncPlugin } from '@oxog/synckit/plugins'
 
 const sync = createSyncKit({
   name: 'my-app',
   executor: myExecutor,
-  storage: 'localstorage',
   plugins: [
-    createLocalStoragePlugin({
-      prefix: 'my-app'
+    backgroundSyncPlugin({
+      swRegistration: await navigator.serviceWorker.ready,
+      tagPrefix: 'synckit-sync'
     })
   ]
+})`
+    },
+    {
+      name: 'syncUIPlugin',
+      description: 'Headless UI state (progress, notifications) for your own components; it renders nothing',
+      signature: 'syncUIPlugin(options?: SyncUIOptions): SyncUIPlugin',
+      options: [
+        { name: 'showSuccess', type: 'boolean', default: 'true', desc: 'Add a notification for successful syncs' },
+        { name: 'showErrors', type: 'boolean', default: 'true', desc: 'Add a notification for errors' },
+        { name: 'showRetries', type: 'boolean', default: 'false', desc: 'Add a notification for scheduled retries' },
+        { name: 'notificationDuration', type: 'number', default: '5000', desc: 'Auto-dismiss after (ms)' },
+        { name: 'maxNotifications', type: 'number', default: '5', desc: 'Maximum notifications kept' },
+        { name: 'formatMessage', type: '(event: KernelEvent) => string | null', desc: 'Custom notification text' },
+      ],
+      example: `import { createSyncKit } from '@oxog/synckit'
+import { syncUIPlugin, type SyncUIPlugin } from '@oxog/synckit/plugins'
+
+const sync = createSyncKit({
+  name: 'my-app',
+  executor: myExecutor,
+  plugins: [syncUIPlugin({ showErrors: true })]
+})
+await sync.init()
+
+const ui = sync.getPlugin<SyncUIPlugin>('sync-ui')!.api
+ui.subscribe((state) => {
+  console.log(state.isSyncing, state.progress, state.notifications.length)
+})`
+    },
+    {
+      name: 'analyticsPlugin',
+      description: 'Tracks counters, success rate, average sync time and network uptime',
+      signature: 'analyticsPlugin(options?: AnalyticsOptions): AnalyticsPlugin',
+      options: [
+        { name: 'onEvent', type: '(event: AnalyticsEvent) => void', desc: 'Called for every tracked event ({ timestamp, type, data })' },
+        { name: 'trackEvents', type: 'boolean', default: 'true', desc: 'Keep an event log' },
+        { name: 'maxEvents', type: 'number', default: '1000', desc: 'Event log size' },
+        { name: 'aggregationInterval', type: 'number', default: '60000', desc: 'Metrics aggregation interval (ms)' },
+        { name: 'trackPerformance', type: 'boolean', default: 'true', desc: 'Track sync durations' },
+      ],
+      example: `import { createSyncKit } from '@oxog/synckit'
+import { analyticsPlugin, type AnalyticsPlugin } from '@oxog/synckit/plugins'
+
+const sync = createSyncKit({
+  name: 'my-app',
+  executor: myExecutor,
+  plugins: [analyticsPlugin({ onEvent: (event) => console.log(event.type) })]
+})
+await sync.init()
+
+const { totalSynced, successRate, avgSyncTime } = sync
+  .getPlugin<AnalyticsPlugin>('analytics')!
+  .api.getMetrics()`
+    },
+    {
+      name: 'localStoragePlugin',
+      description: "localStorage storage adapter. storage: 'localstorage' uses it with the key synckit:<name>:operations; pass it as storage to choose the key.",
+      signature: 'localStoragePlugin(options?: LocalStorageOptions): LocalStoragePlugin',
+      options: [
+        { name: 'storageKey', type: 'string', default: "'synckit:operations'", desc: 'localStorage key' },
+      ],
+      example: `import { createSyncKit } from '@oxog/synckit'
+import { localStoragePlugin } from '@oxog/synckit/plugins'
+
+const sync = createSyncKit({
+  name: 'my-app',
+  executor: myExecutor,
+  storage: localStoragePlugin({ storageKey: 'my-app-queue' })
 })`
     },
   ]
@@ -546,31 +619,33 @@ function AdaptersAPIContent({ searchQuery }: { searchQuery: string }) {
         {
           name: 'SyncKitProvider',
           type: 'Component',
-          description: 'Context provider for SyncKit',
+          description: 'Creates, initializes and (on unmount) destroys one SyncKit instance; children render after init()',
           props: [
-            { name: 'name', type: 'string', required: true, desc: 'Instance name' },
-            { name: 'executor', type: 'Executor', required: true, desc: 'Executor function' },
-            { name: 'storage', type: "'indexeddb' | 'localstorage'", desc: 'Storage backend' },
+            { name: 'config', type: 'SyncKitConfig', required: true, desc: 'Same options as createSyncKit (read once; later changes are ignored)' },
+            { name: 'plugins', type: 'Plugin[]', desc: 'Extra plugins, appended to config.plugins' },
+            { name: 'fallback', type: 'ReactNode', desc: 'Rendered until init() finishes (default: null)' },
+            { name: 'onError', type: '(error: Error) => void', desc: 'Called if creating or initializing fails' },
             { name: 'children', type: 'ReactNode', required: true, desc: 'Child components' },
           ],
           example: `import { SyncKitProvider } from '@oxog/synckit/react'
 
-<SyncKitProvider
-  name="my-app"
-  executor={myExecutor}
-  storage="indexeddb"
->
-  <App />
-</SyncKitProvider>`
+export const Root = () => (
+  <SyncKitProvider
+    config={{ name: 'my-app', storage: 'indexeddb', executor: myExecutor }}
+    fallback={<p>Loading...</p>}
+  >
+    <App />
+  </SyncKitProvider>
+)`
         },
         {
           name: 'useSync',
           type: 'Hook',
-          description: 'Access SyncKit instance',
-          returns: '{ push, remove, clear, retry, retryAll, pause, resume }',
+          description: 'Instance methods and state',
+          returns: '{ push, remove, retry, retryAll, requeue, resolveConflict, pause, resume, clear, sync, batch, isOnline: boolean, isPaused: boolean }',
           example: `import { useSync } from '@oxog/synckit/react'
 
-function MyComponent() {
+export function AddItem() {
   const { push } = useSync()
 
   const addItem = () => {
@@ -587,25 +662,38 @@ function MyComponent() {
         {
           name: 'useSyncStatus',
           type: 'Hook',
-          description: 'Monitor sync status',
-          returns: '{ isSyncing: boolean, isPaused: boolean }',
+          description: 'Queue status, updated on status-change',
+          returns: 'QueueStatus: { pending, syncing, failed, total, isProcessing, isPaused, isOnline }',
           example: `import { useSyncStatus } from '@oxog/synckit/react'
 
-function SyncIndicator() {
-  const { isSyncing } = useSyncStatus()
-  return isSyncing ? 'Syncing...' : 'Idle'
+export function SyncIndicator() {
+  const { isProcessing, pending } = useSyncStatus()
+  return <span>{isProcessing ? 'Syncing...' : \`\${pending} pending\`}</span>
 }`
         },
         {
           name: 'useSyncQueue',
           type: 'Hook',
-          description: 'Monitor queue status',
-          returns: '{ pending: number, syncing: number, failed: number }',
+          description: 'The queued operations',
+          returns: 'Operation[]',
           example: `import { useSyncQueue } from '@oxog/synckit/react'
 
-function QueueStatus() {
-  const { pending, failed } = useSyncQueue()
-  return <div>Pending: {pending}, Failed: {failed}</div>
+export function QueueStatus() {
+  const queue = useSyncQueue()
+  const failed = queue.filter((op) => op.status === 'failed').length
+  return <div>Queued: {queue.length}, failed: {failed}</div>
+}`
+        },
+        {
+          name: 'useSyncOperation',
+          type: 'Hook',
+          description: 'One queued operation by id',
+          returns: 'Operation | undefined (undefined once it left the queue)',
+          example: `import { useSyncOperation } from '@oxog/synckit/react'
+
+export function OpStatus({ id }: { id: string }) {
+  const op = useSyncOperation(id)
+  return <span>{op?.status ?? 'done'}</span>
 }`
         },
         {
@@ -615,9 +703,9 @@ function QueueStatus() {
           returns: 'boolean',
           example: `import { useOnline } from '@oxog/synckit/react'
 
-function OnlineIndicator() {
+export function OnlineIndicator() {
   const isOnline = useOnline()
-  return <div>{isOnline ? '🟢' : '🔴'}</div>
+  return <div>{isOnline ? 'Online' : 'Offline'}</div>
 }`
         },
       ]
@@ -627,21 +715,26 @@ function OnlineIndicator() {
       icon: '💚',
       items: [
         {
-          name: 'createSyncKitPlugin',
+          name: 'createSyncKit',
           type: 'Plugin',
-          description: 'Vue plugin for SyncKit',
-          example: `import { createSyncKitPlugin } from '@oxog/synckit/vue'
+          description: 'Vue plugin: provides the instance to components and initializes it (autoInit, default true); destroyed on app.unmount()',
+          returns: '{ install(app), kernel }',
+          example: `import { createApp } from 'vue'
+import { createSyncKit } from '@oxog/synckit/vue'
+import App from './App.vue'
 
-app.use(createSyncKitPlugin({
-  name: 'my-app',
-  executor: myExecutor
-}))`
+const app = createApp(App)
+const synckit = createSyncKit({ name: 'my-app', executor: myExecutor })
+app.use(synckit)
+app.mount('#app')
+
+// synckit.kernel is the SyncKit instance`
         },
         {
           name: 'useSync',
           type: 'Composable',
-          description: 'Access SyncKit instance',
-          returns: '{ push, remove, clear, retry, retryAll, pause, resume }',
+          description: 'Instance methods',
+          returns: '{ kernel, push, remove, clear, retry, retryAll, sync, resolveConflict, pause, resume, isPaused: Ref<boolean> }',
           example: `import { useSync } from '@oxog/synckit/vue'
 
 const { push } = useSync()
@@ -655,29 +748,38 @@ push({
         {
           name: 'useSyncStatus',
           type: 'Composable',
-          description: 'Monitor sync status',
-          returns: '{ isSyncing: Ref<boolean>, isPaused: Ref<boolean> }',
+          description: 'Queue counters',
+          returns: '{ pending, syncing, failed, total: Ref<number>, isIdle, hasErrors: ComputedRef<boolean> }',
           example: `import { useSyncStatus } from '@oxog/synckit/vue'
 
-const { isSyncing } = useSyncStatus()`
+const { pending, isIdle, hasErrors } = useSyncStatus()`
         },
         {
           name: 'useSyncQueue',
           type: 'Composable',
-          description: 'Monitor queue status',
-          returns: '{ pending: Ref<number>, syncing: Ref<number>, failed: Ref<number> }',
+          description: 'Queued operations',
+          returns: '{ operations: Ref<Operation[]>, pendingOperations, syncingOperations, failedOperations: ComputedRef<Operation[]> }',
           example: `import { useSyncQueue } from '@oxog/synckit/vue'
 
-const { pending, failed } = useSyncQueue()`
+const { operations, failedOperations } = useSyncQueue()`
+        },
+        {
+          name: 'useSyncOperation',
+          type: 'Composable',
+          description: 'One queued operation by id (string or Ref)',
+          returns: '{ operation: Ref<Operation | null>, isLoading, hasError, isSuccess: ComputedRef<boolean> }',
+          example: `import { useSyncOperation } from '@oxog/synckit/vue'
+
+const { operation, isLoading, hasError } = useSyncOperation('op-id')`
         },
         {
           name: 'useOnline',
           type: 'Composable',
-          description: 'Monitor online status',
-          returns: 'Ref<boolean>',
+          description: 'Network status',
+          returns: '{ isOnline: Ref<boolean>, networkType: Ref<string | null>, effectiveType: Ref<string | null> }',
           example: `import { useOnline } from '@oxog/synckit/vue'
 
-const isOnline = useOnline()`
+const { isOnline } = useOnline()`
         },
       ]
     },
@@ -688,8 +790,8 @@ const isOnline = useOnline()`
         {
           name: 'createSyncStore',
           type: 'Store',
-          description: 'Create SyncKit store',
-          returns: 'SyncStore',
+          description: 'Creates and initializes an instance',
+          returns: 'SyncStore: { kernel, ready, push, remove, clear, sync, retry, retryAll, resolveConflict, pause, resume, isPaused: Readable<boolean>, destroy }',
           example: `import { createSyncStore } from '@oxog/synckit/svelte'
 
 export const sync = createSyncStore({
@@ -697,44 +799,54 @@ export const sync = createSyncStore({
   executor: myExecutor
 })
 
-// Use in components
-$sync.push({ ... })`
+await sync.ready
+sync.push({ resource: 'items', method: 'POST', payload: { name: 'New item' } })`
         },
         {
           name: 'createStatusStore',
           type: 'Store',
-          description: 'Create status store',
-          returns: 'Readable<{ isSyncing: boolean, isPaused: boolean }>',
+          description: 'Queue counters',
+          returns: 'Readable<{ pending, syncing, failed, total: number, isIdle, hasErrors: boolean }>',
           example: `import { createStatusStore } from '@oxog/synckit/svelte'
+import { sync } from './stores'
 
 export const status = createStatusStore(sync.kernel)
 
-// Use in components
-$status.isSyncing`
+// In components: $status.pending, $status.isIdle`
         },
         {
           name: 'createQueueStore',
           type: 'Store',
-          description: 'Create queue store',
-          returns: 'Readable<{ pending: number, syncing: number, failed: number }>',
+          description: 'Queued operations',
+          returns: 'Readable<{ operations, pending, syncing, failed: Operation[] }>',
           example: `import { createQueueStore } from '@oxog/synckit/svelte'
+import { sync } from './stores'
 
 export const queue = createQueueStore(sync.kernel)
 
-// Use in components
-$queue.pending`
+// In components: $queue.pending.length`
         },
         {
           name: 'createOnlineStore',
           type: 'Store',
-          description: 'Create online status store',
-          returns: 'Readable<boolean>',
+          description: 'Network status',
+          returns: 'Readable<{ isOnline: boolean, networkType: string | null, effectiveType: string | null }>',
           example: `import { createOnlineStore } from '@oxog/synckit/svelte'
+import { sync } from './stores'
 
-export const isOnline = createOnlineStore(sync.kernel)
+export const online = createOnlineStore(sync.kernel)
 
-// Use in components
-$isOnline`
+// In components: $online.isOnline`
+        },
+        {
+          name: 'createOperationStore',
+          type: 'Store',
+          description: 'One queued operation by id',
+          returns: 'Readable<Operation | null>',
+          example: `import { createOperationStore } from '@oxog/synckit/svelte'
+import { sync } from './stores'
+
+export const op = createOperationStore(sync.kernel, 'op-id')`
         },
       ]
     },
@@ -814,72 +926,92 @@ function ServiceWorkerAPIContent({ searchQuery }: { searchQuery: string }) {
   const swAPIs = [
     {
       name: 'registerServiceWorker',
-      description: 'Register a service worker',
+      description: 'Register a service worker (page side). Resolves with null when service workers are unsupported or registration failed.',
       signature: 'registerServiceWorker(options?: SWRegistrationOptions): Promise<ServiceWorkerRegistration | null>',
       options: [
-        { name: 'path', type: 'string', default: "'/sw.js'", desc: 'Service worker file path' },
+        { name: 'swPath', type: 'string', default: "'/sw.js'", desc: 'Service worker file path' },
         { name: 'scope', type: 'string', default: "'/'", desc: 'Service worker scope' },
-        { name: 'onRegistered', type: '(reg: ServiceWorkerRegistration) => void', desc: 'Success callback' },
+        { name: 'updateViaCache', type: "'imports' | 'all' | 'none'", default: "'none'", desc: 'HTTP cache use for updates' },
+        { name: 'onRegistered', type: '(registration: ServiceWorkerRegistration) => void', desc: 'Success callback' },
         { name: 'onError', type: '(error: Error) => void', desc: 'Error callback' },
+        { name: 'onUpdateFound / onUpdated', type: '(registration: ServiceWorkerRegistration) => void', desc: 'Update callbacks' },
+        { name: 'autoUpdateInterval', type: 'number', desc: 'Check for updates every N ms' },
       ],
       example: `import { registerServiceWorker } from '@oxog/synckit/sw'
 
-await registerServiceWorker({
-  path: '/sw.js',
+const registration = await registerServiceWorker({
+  swPath: '/sw.js',
   scope: '/',
-  onRegistered: (reg) => console.log('SW registered'),
+  onRegistered: (reg) => console.log('SW registered', reg.scope),
   onError: (error) => console.error('Failed:', error)
 })`
     },
     {
       name: 'setupSWHandlers',
-      description: 'Set up service worker event handlers',
+      description: 'Install sync, periodicsync and message listeners (service worker side). Handles SKIP_WAITING and CLAIM_CLIENTS messages.',
       signature: 'setupSWHandlers(options?: SWHandlerOptions): void',
       options: [
-        { name: 'syncTag', type: 'string', default: "'synckit-sync'", desc: 'Background sync tag' },
-        { name: 'syncHandler', type: 'SyncEventHandler', desc: 'Sync event handler function' },
-        { name: 'onMessage', type: '(event: MessageEvent) => void', desc: 'Message event handler' },
+        { name: 'tagPrefix', type: 'string', default: "'synckit-sync'", desc: 'Only sync events whose tag starts with this are handled' },
+        { name: 'onSync', type: '(event: SyncEvent) => Promise<void> | void', desc: 'Sync handler; a rejection makes the browser retry later' },
+        { name: 'onPeriodicSync', type: '(event: PeriodicSyncEvent) => Promise<void> | void', desc: 'Periodic sync handler' },
+        { name: 'onMessage', type: '(event: ExtendableMessageEventLike) => Promise<void> | void', desc: 'Handler for other messages from pages' },
+        { name: 'enableLogging', type: 'boolean', default: 'false', desc: 'Log events to the console' },
       ],
-      example: `// In your service worker file (sw.js)
-import { setupSWHandlers } from '@oxog/synckit/sw'
+      example: `// sw.ts
+import { setupSWHandlers, createDefaultSyncHandler } from '@oxog/synckit/sw'
 
 setupSWHandlers({
-  syncTag: 'my-sync',
-  syncHandler: async (operations) => {
-    const results = []
-    for (const op of operations) {
-      const res = await fetch(\`/api/\${op.resource}\`, {
-        method: op.method,
-        body: JSON.stringify(op.payload)
-      })
-      results.push(await res.json())
-    }
-    return results
-  }
-})`
-    },
-    {
-      name: 'messageAllClients',
-      description: 'Send message to all clients from SW',
-      signature: 'messageAllClients(message: SWMessage): Promise<void>',
-      example: `import { messageAllClients } from '@oxog/synckit/sw'
-
-// In service worker
-await messageAllClients({
-  type: 'sync-complete',
-  data: { count: 5 }
+  onSync: createDefaultSyncHandler(sendOperations, { dbName: 'synckit-my-app' })
 })`
     },
     {
       name: 'createDefaultSyncHandler',
-      description: 'Create a default sync event handler',
-      signature: 'createDefaultSyncHandler(executor: (operations: unknown[]) => Promise<unknown[]>): SyncEventHandler',
+      description: 'Sync handler that sends the operations stored by the IndexedDB storage plugin. If a page is open it asks the page to sync instead (deferToOpenClients).',
+      signature: 'createDefaultSyncHandler(executor: (operations: unknown[]) => Promise<unknown[]>, options?: DefaultSyncHandlerOptions): SyncEventHandler',
+      options: [
+        { name: 'dbName', type: 'string', default: "'synckit'", desc: "IndexedDB database; createSyncKit({ name }) uses 'synckit-<name>'" },
+        { name: 'storeName', type: 'string', default: "'operations'", desc: 'Object store name' },
+        { name: 'deferToOpenClients', type: 'boolean', default: 'true', desc: 'Post SYNC_NOW to open pages instead of sending from the service worker' },
+      ],
       example: `import { createDefaultSyncHandler } from '@oxog/synckit/sw'
 
-const syncHandler = createDefaultSyncHandler(async (operations) => {
-  // Process operations
-  return results
+// One result per operation, in order; an Error keeps that operation queued
+const onSync = createDefaultSyncHandler(async (operations) => {
+  const res = await fetch('/api/batch', { method: 'POST', body: JSON.stringify(operations) })
+  if (!res.ok) return operations.map(() => new Error(\`HTTP \${res.status}\`))
+  return res.json()
+}, { dbName: 'synckit-my-app' })`
+    },
+    {
+      name: 'processSyncQueue',
+      description: 'What createDefaultSyncHandler runs: send the stored queue once and report the outcome',
+      signature: 'processSyncQueue(executor, options?: DefaultSyncHandlerOptions): Promise<{ deferred: boolean; synced: string[]; failed: string[]; results: unknown[] }>',
+      example: `import { processSyncQueue } from '@oxog/synckit/sw'
+
+const { synced, failed } = await processSyncQueue(sendOperations, {
+  dbName: 'synckit-my-app',
+  deferToOpenClients: false
 })`
+    },
+    {
+      name: 'messageAllClients',
+      description: 'Post a message to all window clients (service worker side)',
+      signature: 'messageAllClients(message: SWMessage): Promise<void>',
+      example: `import { messageAllClients } from '@oxog/synckit/sw'
+
+// SWMessage types: SKIP_WAITING, CLAIM_CLIENTS, SYNC_NOW, SYNC_COMPLETE,
+// SYNC_ERROR, GET_QUEUE, QUEUE_RESPONSE
+await messageAllClients({ type: 'SYNC_NOW' })`
+    },
+    {
+      name: 'generateServiceWorker',
+      description: 'Generate the source of a standalone service worker (also available as SERVICE_WORKER_TEMPLATE)',
+      signature: 'generateServiceWorker(options?: { tagPrefix?: string; apiEndpoint?: string; enableLogging?: boolean; dbName?: string; customCode?: string }): string',
+      example: `import { generateServiceWorker } from '@oxog/synckit/sw'
+
+// The generated module imports '@oxog/synckit/sw' (bundle it as your sw.js)
+// and POSTs each stored operation as JSON to apiEndpoint (default '/api/sync')
+const source = generateServiceWorker({ apiEndpoint: '/api/sync', dbName: 'synckit-my-app' })`
     },
   ]
 

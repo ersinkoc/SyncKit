@@ -14,7 +14,7 @@ export function Footer() {
           </a>
           . Source code on{' '}
           <a
-            href="https://github.com/ersinkoc/synckit"
+            href="https://github.com/ersinkoc/SyncKit"
             target="_blank"
             rel="noreferrer"
             className="text-blue-400 hover:text-blue-300 transition-colors"
