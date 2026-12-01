@@ -15,14 +15,17 @@ Official documentation website for SyncKit - built with React, Vite, Tailwind CS
 ## Development
 
 ```bash
-# Install dependencies
-npm install
+# Install dependencies (lockfile)
+npm ci
 
 # Start development server
 npm run dev
 
-# Build for production
+# Build for production (also writes dist/404.html, the SPA fallback for GitHub Pages)
 npm run build
+
+# Type-check, then build
+npm run build:check
 
 # Preview production build
 npm run preview
@@ -30,7 +33,9 @@ npm run preview
 
 ## Deployment
 
-The website is automatically deployed to GitHub Pages at [synckit.oxog.dev](https://synckit.oxog.dev) whenever changes are pushed to the main branch.
+The website is deployed to GitHub Pages at [synckit.oxog.dev](https://synckit.oxog.dev) by `.github/workflows/deploy.yml` when changes under `website/` (or the workflow itself) are pushed to `main`, or when the workflow is run manually.
+
+The playground imports the published `@oxog/synckit` package from npm (see `package.json`); bump it when a new version is released.
 
 ### Manual Deployment
 
