@@ -242,10 +242,10 @@ if (op?.status === 'failed') {
       name: 'memoryStorage / VERSION / SyncKitKernel',
       category: 'Export',
       description: 'Other exports of @oxog/synckit: core plugin factories (queueManager, networkMonitor, indexedDBStorage, memoryStorage, retryEngine, conflictResolver), the kernel class and the version string',
-      signature: "VERSION: string  // '1.1.1'",
+      signature: "VERSION: string  // '1.1.2'",
       example: `import { VERSION, createSyncKit } from '@oxog/synckit'
 
-console.log(VERSION) // '1.1.1'
+console.log(VERSION) // '1.1.2'
 
 // In tests: nothing is persisted, and the network state is set by hand
 const sync = createSyncKit({ name: 'test', storage: 'memory', executor: async () => ({ ok: true }) })

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-01
+
+### Fixed
+
+- `require('@oxog/synckit/svelte')` failed with `ERR_REQUIRE_ESM` on Node versions without `require(esm)` (Node 18, Node 20 before 20.19): the Svelte adapter imported `svelte/store` at runtime, and Svelte ships ESM only. The adapter now implements the Svelte store contract itself (same behaviour as `svelte/store`, checked against it in the tests), so it no longer loads `svelte` at runtime. Types still come from `svelte/store`.
+
 ## [1.1.1] - 2026-12-01
 
 ### Fixed

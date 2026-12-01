@@ -5,7 +5,8 @@
  * @module adapters/svelte
  */
 
-import { writable, readable, type Readable } from 'svelte/store'
+import type { Readable } from 'svelte/store'
+import { writable, readable } from './svelte-store'
 import {
   createSyncKit as createSyncKitCore,
   type SyncKit,
