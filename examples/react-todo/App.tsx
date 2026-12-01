@@ -1,29 +1,57 @@
 /**
  * React Todo App with SyncKit
- * Demonstrates offline-first todo list with background sync
+ * Demonstrates an offline-first todo list with optimistic updates, automatic retries
+ * and handling of operations that finally failed.
  */
 
-import React, { useState } from 'react'
+import { useRef, useState, type FormEvent } from 'react'
 import { SyncKitProvider, useSync, useSyncStatus, useSyncQueue, useOnline } from '@oxog/synckit/react'
 import { analyticsPlugin } from '@oxog/synckit/plugins'
+import type { Operation, SyncKitConfig } from '@oxog/synckit'
+
+type Priority = 'low' | 'medium' | 'high'
 
 interface Todo {
   id: string
   title: string
   completed: boolean
-  priority: 'low' | 'medium' | 'high'
+  priority: Priority
+}
+
+/** An operation that failed and has no automatic retry scheduled (attempts exhausted or a 4xx error). */
+function gaveUp(op: Operation): boolean {
+  return op.status === 'failed' && typeof op.nextRetryAt !== 'number'
 }
 
 function TodoApp() {
-  const { push, remove } = useSync<Todo, Todo>()
-  const { pending, syncing, failed, total, isIdle } = useSyncStatus()
-  const { operations, failedOperations } = useSyncQueue()
-  const { isOnline } = useOnline()
+  const { push, remove, retry } = useSync()
+  const { pending, syncing, failed, total } = useSyncStatus()
+  const queue = useSyncQueue()
+  const isOnline = useOnline()
   const [title, setTitle] = useState('')
-  const [priority, setPriority] = useState<'low' | 'medium' | 'high'>('medium')
+  const [priority, setPriority] = useState<Priority>('medium')
   const [todos, setTodos] = useState<Todo[]>([])
+  // operationId -> how to undo its optimistic UI change
+  const undo = useRef(new Map<string, () => void>())
 
-  const handleSubmit = (e: React.FormEvent) => {
+  /** Apply an optimistic change and queue the matching request. */
+  const pushOptimistic = (
+    operation: { resource: string; method: string; payload: unknown },
+    apply: () => void,
+    revert: () => void
+  ) => {
+    apply()
+    const { operationId } = push({
+      ...operation,
+      optimistic: true,
+      onSuccess: () => undo.current.delete(operationId),
+      // Called for every failed attempt; retries continue, so do not revert here.
+      onError: (error) => console.warn(`[todo] ${operation.method} ${operation.resource} failed:`, error.message),
+    })
+    undo.current.set(operationId, revert)
+  }
+
+  const handleSubmit = (e: FormEvent) => {
     e.preventDefault()
     if (!title.trim()) return
 
@@ -34,50 +62,41 @@ function TodoApp() {
       priority,
     }
 
-    // Optimistic update
-    setTodos((prev) => [...prev, todo])
-
-    // Queue for sync
-    const result = push({
-      resource: 'todos',
-      method: 'POST',
-      payload: todo,
-    })
-
-    // Rollback if needed
-    result.rollback = () => {
-      setTodos((prev) => prev.filter((t) => t.id !== todo.id))
-    }
+    pushOptimistic(
+      { resource: 'todos', method: 'POST', payload: todo },
+      () => setTodos((prev) => [...prev, todo]),
+      () => setTodos((prev) => prev.filter((t) => t.id !== todo.id))
+    )
 
     setTitle('')
     setPriority('medium')
   }
 
-  const handleDelete = (id: string) => {
-    // Optimistic update
-    setTodos((prev) => prev.filter((t) => t.id !== id))
-
-    // Queue for sync
-    push({
-      resource: `todos/${id}`,
-      method: 'DELETE',
-      payload: null,
-    })
+  const handleDelete = (todo: Todo) => {
+    pushOptimistic(
+      { resource: `todos/${todo.id}`, method: 'DELETE', payload: null },
+      () => setTodos((prev) => prev.filter((t) => t.id !== todo.id)),
+      () => setTodos((prev) => [...prev, todo])
+    )
   }
 
   const handleToggle = (todo: Todo) => {
     const updated = { ...todo, completed: !todo.completed }
-
-    // Optimistic update
-    setTodos((prev) => prev.map((t) => (t.id === todo.id ? updated : t)))
-
-    // Queue for sync
-    push({
-      resource: `todos/${todo.id}`,
-      method: 'PUT',
-      payload: updated,
-    })
+    pushOptimistic(
+      { resource: `todos/${todo.id}`, method: 'PUT', payload: updated },
+      () => setTodos((prev) => prev.map((t) => (t.id === todo.id ? updated : t))),
+      () => setTodos((prev) => prev.map((t) => (t.id === todo.id ? todo : t)))
+    )
   }
+
+  /** Give up on a failed operation: drop it from the queue and undo its optimistic change. */
+  const discard = (op: Operation) => {
+    remove(op.id)
+    undo.current.get(op.id)?.()
+    undo.current.delete(op.id)
+  }
+
+  const failedOperations = queue.filter(gaveUp)
 
   return (
     <div className="app">
@@ -104,7 +123,11 @@ function TodoApp() {
           placeholder="What needs to be done?"
           className="todo-input"
         />
-        <select value={priority} onChange={(e) => setPriority(e.target.value as any)} className="priority-select">
+        <select
+          value={priority}
+          onChange={(e) => setPriority(e.target.value as Priority)}
+          className="priority-select"
+        >
           <option value="low">Low</option>
           <option value="medium">Medium</option>
           <option value="high">High</option>
@@ -126,7 +149,7 @@ function TodoApp() {
             />
             <span className="todo-title">{todo.title}</span>
             <span className="todo-priority">{todo.priority}</span>
-            <button onClick={() => handleDelete(todo.id)} className="delete-button">
+            <button onClick={() => handleDelete(todo)} className="delete-button">
               Delete
             </button>
           </div>
@@ -134,10 +157,10 @@ function TodoApp() {
       </div>
 
       {/* Sync Queue Debug Panel */}
-      {operations.length > 0 && (
+      {queue.length > 0 && (
         <div className="debug-panel">
-          <h3>Sync Queue ({operations.length})</h3>
-          {operations.map((op) => (
+          <h3>Sync Queue ({queue.length})</h3>
+          {queue.map((op) => (
             <div key={op.id} className={`queue-item status-${op.status}`}>
               <span className="method">{op.method}</span>
               <span className="resource">{op.resource}</span>
@@ -148,15 +171,18 @@ function TodoApp() {
         </div>
       )}
 
-      {/* Failed Operations */}
+      {/* Operations that will not be retried automatically */}
       {failedOperations.length > 0 && (
         <div className="error-panel">
           <h3>Failed Operations</h3>
           {failedOperations.map((op) => (
             <div key={op.id} className="error-item">
-              <span>{op.resource}</span>
+              <span>
+                {op.method} {op.resource}
+              </span>
               <span>{op.lastError}</span>
-              <button onClick={() => remove(op.id)}>Dismiss</button>
+              <button onClick={() => void retry(op.id)}>Retry</button>
+              <button onClick={() => discard(op)}>Discard</button>
             </div>
           ))}
         </div>
@@ -165,30 +191,33 @@ function TodoApp() {
   )
 }
 
+const config: SyncKitConfig = {
+  name: 'todo-app',
+  storage: 'indexeddb',
+  executor: async (operation) => {
+    // Simulated API call; replace with fetch(`/api/${operation.resource}`, ...)
+    console.log('Syncing:', operation.method, operation.resource)
+    await new Promise((resolve) => setTimeout(resolve, 500))
+
+    // Fail now and then to show automatic retries. Errors with an HTTP `status`
+    // of 5xx (or no status) are retried; 4xx (except 408/429) are not.
+    if (Math.random() < 0.3) {
+      throw Object.assign(new Error('HTTP 503'), { status: 503 })
+    }
+    return { success: true, data: operation.payload }
+  },
+  conflictStrategy: 'last-write-wins',
+  retry: {
+    maxAttempts: 3,
+    backoff: 'exponential',
+    baseDelay: 1000,
+    maxDelay: 10000,
+  },
+}
+
 export default function App() {
   return (
-    <SyncKitProvider
-      config={{
-        name: 'todo-app',
-        storage: 'indexeddb',
-        executor: async (operation) => {
-          // Simulate API call
-          console.log('Syncing:', operation)
-          await new Promise((resolve) => setTimeout(resolve, 1000))
-
-          // Simulate success
-          return { success: true, data: operation.payload }
-        },
-        conflictStrategy: 'last-write-wins',
-        retry: {
-          maxAttempts: 3,
-          backoff: 'exponential',
-          baseDelay: 1000,
-          maxDelay: 10000,
-        },
-      }}
-      plugins={[analyticsPlugin()]}
-    >
+    <SyncKitProvider config={config} plugins={[analyticsPlugin()]} fallback={<p>Loading...</p>}>
       <TodoApp />
     </SyncKitProvider>
   )

@@ -78,7 +78,7 @@ export interface OperationInput<TPayload = unknown> {
   metadata?: Record<string, unknown>
   /** Success callback */
   onSuccess?: (result: unknown) => void
-  /** Error callback */
+  /** Called for every failed attempt (retries continue); see the `sync-error` event's `willRetry` */
   onError?: (error: Error) => void
 }
 

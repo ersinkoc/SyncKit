@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "jsx": "react-jsx",
+    "noUnusedLocals": false,
+    "baseUrl": ".",
+    "paths": {
+      "@oxog/synckit": ["src/index.ts"],
+      "@oxog/synckit/plugins": ["src/plugins/index.ts"],
+      "@oxog/synckit/sw": ["src/sw/index.ts"],
+      "@oxog/synckit/react": ["src/adapters/react/index.ts"]
+    }
+  },
+  "include": ["examples/**/*.ts", "examples/**/*.tsx"],
+  "exclude": ["node_modules", "dist", "website"]
+}

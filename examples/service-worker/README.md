@@ -4,9 +4,8 @@ This example demonstrates how to set up a service worker with SyncKit for offlin
 
 ## Files
 
-- `sw.js` - Complete service worker implementation with SyncKit integration
-- `index.html` - Example HTML page that registers the service worker
-- `app.js` - Example application code using SyncKit
+- `sw.js` - Module service worker that sends the queued operations with Background Sync
+- `index.html` - Example page that registers the service worker and queues operations with SyncKit
 
 ## Setup
 
@@ -20,28 +19,24 @@ cp examples/service-worker/sw.js public/sw.js
 
 ### 2. Register the Service Worker
 
-In your main application file:
+`@oxog/synckit/sw` is an ES module, so `sw.js` must be registered as a **module** service worker
+(`importScripts()` cannot load it):
+
+```javascript
+const registration = await navigator.serviceWorker.register('/sw.js', { type: 'module', scope: '/' })
+```
+
+If you bundle the service worker instead (import `@oxog/synckit/sw` and let Vite/esbuild/webpack emit a
+classic script), you can use the `registerServiceWorker()` helper:
 
 ```javascript
 import { registerServiceWorker } from '@oxog/synckit/sw'
 
-// Register the service worker
 const registration = await registerServiceWorker({
-  swPath: '/sw.js',
+  swPath: '/sw.js', // the bundled, classic service worker
   scope: '/',
-  onRegistered: (reg) => {
-    console.log('Service Worker registered:', reg)
-  },
-  onError: (error) => {
-    console.error('Service Worker registration failed:', error)
-  },
-  onUpdated: (reg) => {
-    console.log('Service Worker updated:', reg)
-    // Optionally prompt user to reload
-    if (confirm('New version available! Reload to update?')) {
-      window.location.reload()
-    }
-  },
+  onRegistered: (reg) => console.log('Service Worker registered:', reg.scope),
+  onError: (error) => console.error('Service Worker registration failed:', error),
 })
 ```
 
@@ -51,6 +46,7 @@ const registration = await registerServiceWorker({
 import { createSyncKit } from '@oxog/synckit'
 import { backgroundSyncPlugin } from '@oxog/synckit/plugins'
 
+// `registration` comes from step 2
 // Create SyncKit instance
 const sync = createSyncKit({
   name: 'my-app',
@@ -63,13 +59,11 @@ const sync = createSyncKit({
     })
     return response.json()
   },
+  // Registers Background Sync tags for the service worker while operations wait
+  plugins: registration
+    ? [backgroundSyncPlugin({ swRegistration: registration, tagPrefix: 'synckit-sync' })]
+    : [],
 })
-
-// Register background sync plugin (optional but recommended)
-sync.register(backgroundSyncPlugin({
-  swRegistration: registration,
-  tagPrefix: 'synckit-sync',
-}))
 
 // Initialize
 await sync.init()
@@ -153,31 +147,34 @@ async function syncExecutor(operations) {
 Customize error handling for different scenarios:
 
 ```javascript
+// messageAllClients is exported by @oxog/synckit/sw (add it to the import in sw.js).
+// The executor resolves with one result per operation. An Error result keeps that
+// operation queued (the page or the next background sync sends it again); other
+// results mark it as synced and remove it from the queue.
 async function syncExecutor(operations) {
+  const results = []
   for (const operation of operations) {
     try {
       const response = await fetch(/* ... */)
 
       if (response.status === 401) {
-        // Authentication error - notify user
-        await messageAllClients({
-          type: 'AUTH_ERROR',
-          message: 'Please log in again',
-        })
-        throw new Error('Authentication required')
+        // Authentication error - notify open pages, keep the operation queued
+        await messageAllClients({ type: 'AUTH_ERROR', message: 'Please log in again' })
+        results.push(new Error('Authentication required'))
+        continue
       }
 
-      if (response.status === 409) {
-        // Conflict error - let SyncKit handle it
-        throw new Error('Conflict detected')
+      if (!response.ok) {
+        results.push(Object.assign(new Error(`HTTP ${response.status}`), { status: response.status }))
+        continue
       }
 
-      // Handle other errors...
+      results.push(await response.json())
     } catch (error) {
-      console.error('Sync failed:', error)
-      throw error // Retry
+      results.push(error instanceof Error ? error : new Error(String(error))) // network error: keep queued
     }
   }
+  return results
 }
 ```
 

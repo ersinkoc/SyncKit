@@ -33,12 +33,12 @@ export interface UseSyncReturn {
  *   const { push, isOnline, isPaused } = useSync()
  *
  *   const handleSubmit = (data) => {
- *     const { operationId, rollback } = push({
+ *     push({
  *       resource: 'posts',
  *       method: 'POST',
  *       payload: data,
  *       optimistic: true,
- *       onError: () => rollback()
+ *       onError: (error) => console.warn('Attempt failed', error) // every failed attempt; retries continue
  *     })
  *   }
  *

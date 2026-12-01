@@ -72,10 +72,15 @@ const { operationId, rollback } = sync.push({
   priority: 'high',
   optimistic: true,
   onSuccess: (result) => console.log('Synced!', result),
-  onError: (error) => {
-    console.error('Failed:', error)
-    rollback() // Revert optimistic update
-  }
+  onError: (error) => console.warn('Attempt failed:', error) // called for every failed attempt
+})
+
+// Give up only after the final attempt: rollback() removes the operation from the queue
+// (and cancels its retries), so calling it from onError would stop the retries.
+const off = sync.on('sync-error', (event) => {
+  if (event.operation.id !== operationId || event.willRetry) return
+  off()
+  rollback() // then revert your optimistic UI state
 })
 
 // Listen to events
@@ -245,15 +250,21 @@ executor: async (op) => {
 
 ### Optimistic Updates
 
-Apply changes immediately for instant UI feedback, then rollback if sync fails:
+Apply changes immediately for instant UI feedback, then roll back once sync has finally failed. `onError` runs for every failed attempt, and `rollback()` removes the operation from the queue (cancelling its retries), so wait for a `sync-error` event with `willRetry: false`:
 
 ```typescript
 const { operationId, rollback } = sync.push({
   resource: 'posts/123',
   method: 'PUT',
   payload: updatedPost,
-  optimistic: true,
-  onError: () => rollback()
+  optimistic: true
+})
+
+const off = sync.on('sync-error', (event) => {
+  if (event.operation.id !== operationId || event.willRetry) return
+  off()
+  rollback() // drop the failed operation
+  // ...and revert your optimistic UI state here
 })
 ```
 

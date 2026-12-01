@@ -1,17 +1,14 @@
 # React Todo App with SyncKit
 
-A complete offline-first todo application built with React and SyncKit.
+An offline-first todo list built with React and `@oxog/synckit/react`.
 
 ## Features
 
-- ✅ Offline-first architecture
-- ✅ Automatic background sync
-- ✅ Optimistic updates
-- ✅ Conflict resolution
-- ✅ Failed operation handling
-- ✅ Real-time sync status
-- ✅ Priority-based operations
-- ✅ Debug panel
+- Offline-first: changes are queued while offline and sent when the connection returns
+- Optimistic updates, undone only when an operation finally fails
+- Automatic retries with exponential backoff
+- Real-time sync status and a queue debug panel
+- Retry / discard for operations that will not be retried automatically
 
 ## Installation
 
@@ -22,10 +19,11 @@ npm install @oxog/synckit react react-dom
 ## Usage
 
 ```tsx
+import React from 'react'
+import ReactDOM from 'react-dom/client'
 import App from './App'
 import './styles.css'
 
-// Render the app
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <App />
@@ -33,11 +31,14 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 )
 ```
 
+`App.tsx` is type-checked against the library in this repository (`npm run typecheck`).
+
 ## How It Works
 
 ### 1. SyncKitProvider
 
-Wraps the entire app and provides SyncKit context:
+Creates one SyncKit instance when it mounts (the `config` is read once) and renders `fallback`
+until the queue is loaded:
 
 ```tsx
 <SyncKitProvider
@@ -45,231 +46,74 @@ Wraps the entire app and provides SyncKit context:
     name: 'todo-app',
     storage: 'indexeddb',
     executor: async (operation) => {
-      // Your API call here
       const response = await fetch(`/api/${operation.resource}`, {
         method: operation.method,
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(operation.payload),
       })
+      if (!response.ok) {
+        // 5xx / network errors are retried; 4xx (except 408 and 429) are not
+        throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status })
+      }
       return response.json()
     },
   }}
+  fallback={<p>Loading...</p>}
 >
   <TodoApp />
 </SyncKitProvider>
 ```
 
-### 2. useSync Hook
+### 2. useSync
 
-Push operations to the sync queue:
+Queue operations and manage the queue:
 
 ```tsx
-const { push, remove } = useSync()
+const { push, remove, retry } = useSync()
 
-// Add todo
-const result = push({
+const { operationId } = push({
   resource: 'todos',
   method: 'POST',
   payload: newTodo,
+  optimistic: true,
+  onSuccess: () => console.log('Saved'),
+  // Called for every failed attempt - retries continue afterwards
+  onError: (error) => console.warn('Attempt failed', error.message),
 })
-
-// Rollback on error
-result.rollback = () => {
-  // Revert optimistic update
-}
 ```
 
-### 3. useSyncStatus Hook
-
-Track sync queue status:
+### 3. useSyncStatus, useSyncQueue, useOnline
 
 ```tsx
-const { pending, syncing, failed, total, isIdle } = useSyncStatus()
-
-return (
-  <div>
-    <span>Pending: {pending}</span>
-    <span>Syncing: {syncing}</span>
-    <span>Failed: {failed}</span>
-  </div>
-)
-```
-
-### 4. useOnline Hook
-
-Monitor network status:
-
-```tsx
-const { isOnline, networkType, effectiveType } = useOnline()
-
-return (
-  <div className={isOnline ? 'online' : 'offline'}>
-    {isOnline ? 'Online' : 'Offline'}
-  </div>
-)
-```
-
-### 5. useSyncQueue Hook
-
-Access full queue details:
-
-```tsx
-const { operations, pendingOperations, failedOperations } = useSyncQueue()
-
-return (
-  <div>
-    {operations.map(op => (
-      <div key={op.id}>
-        {op.resource} - {op.status}
-      </div>
-    ))}
-  </div>
-)
+const { pending, syncing, failed, total } = useSyncStatus()
+const queue = useSyncQueue() // Operation[]
+const isOnline = useOnline() // boolean
 ```
 
 ## Optimistic Updates
 
-SyncKit enables optimistic UI updates with rollback support:
+The UI is updated immediately and the request is queued. `onError` runs for every failed
+attempt, so the example does **not** undo the change there (that would discard a change that a
+later retry might still save). An operation that failed and has no retry scheduled
+(`status === 'failed'` and no `nextRetryAt`) is shown in the "Failed Operations" panel:
+
+- **Retry** calls `retry(op.id)`
+- **Discard** calls `remove(op.id)` and undoes the optimistic change
 
 ```tsx
-const handleAdd = (todo) => {
-  // 1. Update UI immediately
-  setTodos(prev => [...prev, todo])
-
-  // 2. Queue for sync
-  const result = push({
-    resource: 'todos',
-    method: 'POST',
-    payload: todo,
-  })
-
-  // 3. Rollback if sync fails
-  result.rollback = () => {
-    setTodos(prev => prev.filter(t => t.id !== todo.id))
-  }
-}
-```
-
-## Conflict Resolution
-
-Configure how conflicts are handled:
-
-```tsx
-<SyncKitProvider
-  config={{
-    conflictStrategy: 'last-write-wins', // or 'server-wins', 'client-wins', 'manual'
-    onConflict: (local, server) => {
-      // Custom resolution logic
-      return { ...server, ...local }
-    },
-  }}
->
-```
-
-## Error Handling
-
-Handle failed operations gracefully:
-
-```tsx
-const { failedOperations } = useSyncQueue()
-
-return (
-  <div>
-    {failedOperations.map(op => (
-      <div key={op.id}>
-        <span>{op.lastError}</span>
-        <button onClick={() => retry(op.id)}>Retry</button>
-        <button onClick={() => remove(op.id)}>Dismiss</button>
-      </div>
-    ))}
-  </div>
-)
+const gaveUp = (op: Operation) => op.status === 'failed' && typeof op.nextRetryAt !== 'number'
+const failedOperations = useSyncQueue().filter(gaveUp)
 ```
 
 ## Testing Offline Behavior
 
 1. Open DevTools → Network tab
 2. Set throttling to "Offline"
-3. Add/edit/delete todos
-4. Operations queue up
-5. Go back online
-6. Watch automatic sync!
+3. Add/edit/delete todos - the operations stay queued
+4. Go back online and watch them sync
 
-## Advanced Features
-
-### Analytics
-
-Track sync metrics:
-
-```tsx
-import { analyticsPlugin } from '@oxog/synckit/plugins'
-
-<SyncKitProvider
-  plugins={[analyticsPlugin()]}
-  config={{...}}
->
-```
-
-Access metrics:
-
-```tsx
-const analytics = kernel.getPlugin('analytics')
-const metrics = analytics.api.getMetrics()
-
-console.log(metrics.totalSynced)
-console.log(metrics.successRate)
-console.log(metrics.avgSyncTime)
-```
-
-### Batching
-
-Batch operations for efficiency:
-
-```tsx
-import { batchingPlugin } from '@oxog/synckit/plugins'
-
-<SyncKitProvider
-  plugins={[
-    batchingPlugin({
-      maxBatchSize: 10,
-      batchWindow: 2000,
-    })
-  ]}
->
-```
-
-### Encryption
-
-Encrypt sensitive data:
-
-```tsx
-import { encryptionPlugin } from '@oxog/synckit/plugins'
-
-<SyncKitProvider
-  plugins={[
-    encryptionPlugin({
-      key: 'your-encryption-key',
-      salt: 'your-salt',
-    })
-  ]}
->
-```
-
-## Production Checklist
-
-- [ ] Set up real API endpoints
-- [ ] Configure authentication
-- [ ] Set up error tracking (Sentry, etc.)
-- [ ] Enable service worker for background sync
-- [ ] Add retry limits for failed operations
-- [ ] Implement conflict resolution strategy
-- [ ] Add loading states for sync operations
-- [ ] Test offline scenarios thoroughly
-- [ ] Monitor sync queue performance
-- [ ] Set up analytics dashboard
+The simulated executor in `App.tsx` fails about 30% of the requests with HTTP 503 to show retries.
 
 ## Learn More
 
 - [SyncKit Documentation](https://synckit.oxog.dev)
-- [React Hooks API](https://synckit.oxog.dev/docs/react)
-- [Conflict Resolution Guide](https://synckit.oxog.dev/docs/conflicts)
-- [Service Worker Setup](https://synckit.oxog.dev/docs/service-worker)

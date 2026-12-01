@@ -6,7 +6,7 @@ name: Publish to npm
 #
 # Release: bump "version" in package.json, commit, push, then run this workflow
 # with the version (tags are not used as triggers yet):
-#   git tag v1.1.0 && git push origin v1.1.0
+#   git tag v1.1.1 && git push origin v1.1.1
 # or run this workflow manually with the version.
 
 # Releases are currently published from a maintainer machine; run this

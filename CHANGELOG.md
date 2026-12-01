@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-01
+
+### Fixed
+
+- README Quick Start (and LLMS.md) called `rollback()` from `onError`. `onError` runs after every failed attempt and `rollback()` removes the operation from the queue, so the documented pattern cancelled all retries after the first failure. The examples now roll back only on a `sync-error` event with `willRetry: false`; the `onError` doc comment says it runs for every attempt.
+- `examples/react-todo/App.tsx` did not compile (it used a Vue-style hook API). It now uses the real React adapter (`useSyncQueue()` returns the operations, `useOnline()` a boolean), undoes optimistic changes only when an operation finally fails, and is type-checked by `npm run typecheck`.
+- `examples/service-worker/sw.js` loaded the ES-module build with `importScripts()`, which fails with a SyntaxError. It is now a module service worker (`register('/sw.js', { type: 'module' })`), returns one result per operation as `createDefaultSyncHandler` expects, and reads the `synckit-<name>` database. The example page now actually uses SyncKit (it used an invalid `'medium'` priority).
+
 ## [1.1.0] - 2026-11-30
 
 ### Fixed

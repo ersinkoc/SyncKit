@@ -242,7 +242,7 @@
           <label for="priority">Priority</label>
           <select id="priority">
             <option value="low">Low</option>
-            <option value="medium" selected>Medium</option>
+            <option value="normal" selected>Normal</option>
             <option value="high">High</option>
           </select>
         </div>
@@ -278,19 +278,39 @@
   </div>
 
   <script type="module">
-    // NOTE: In a real application, you would import from your bundled code
-    // For this example, we'll use CDN links
+    // With a bundler, import from '@oxog/synckit' and '@oxog/synckit/plugins' instead.
+    import { createSyncKit } from 'https://unpkg.com/@oxog/synckit@1/dist/index.js'
+    import { backgroundSyncPlugin } from 'https://unpkg.com/@oxog/synckit@1/dist/plugins/index.js'
 
-    console.log('Loading SyncKit example...')
+    // sw.js is an ES module (it imports @oxog/synckit/sw), so register it as a module worker.
+    let registration = null
+    if ('serviceWorker' in navigator) {
+      try {
+        registration = await navigator.serviceWorker.register('/sw.js', { type: 'module', scope: '/' })
+        console.log('Service worker registered:', registration.scope)
+      } catch (error) {
+        console.error('Service worker registration failed:', error)
+      }
+    }
 
-    // This is a simplified example - in production you would use proper imports
-    // import { createSyncKit } from '@oxog/synckit'
-    // import { registerServiceWorker, backgroundSyncPlugin } from '@oxog/synckit/sw'
+    const sync = createSyncKit({
+      name: 'my-app', // the service worker reads IndexedDB 'synckit-my-app'
+      storage: 'indexeddb',
+      executor: async (operation) => {
+        const response = await fetch(`/api/${operation.resource}`, {
+          method: operation.method,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(operation.payload),
+        })
+        if (!response.ok) {
+          throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status })
+        }
+        return response.json()
+      },
+      // Registers a Background Sync tag ('synckit-sync...') while operations wait
+      plugins: registration ? [backgroundSyncPlugin({ swRegistration: registration })] : [],
+    })
 
-    // For now, we'll just show the UI without actual SyncKit integration
-    // Users should replace this with actual imports in their applications
-
-    // Update online/offline status
     function updateStatus() {
       const status = document.getElementById('status')
       const statusText = document.getElementById('status-text')
@@ -304,31 +324,47 @@
       }
     }
 
+    function renderQueue() {
+      const { pending, syncing, failed, total } = sync.getStatus()
+      document.getElementById('stat-pending').textContent = String(pending)
+      document.getElementById('stat-syncing').textContent = String(syncing)
+      document.getElementById('stat-failed').textContent = String(failed)
+      document.getElementById('stat-total').textContent = String(total)
+
+      const list = document.getElementById('operations-list')
+      list.replaceChildren(
+        ...sync.getQueue().map((op) => {
+          const item = document.createElement('div')
+          item.textContent = `${op.method} ${op.resource} - ${op.status}` + (op.lastError ? ` (${op.lastError})` : '')
+          return item
+        })
+      )
+    }
+
     window.addEventListener('online', updateStatus)
     window.addEventListener('offline', updateStatus)
-    updateStatus()
+    sync.on('queue-change', renderQueue)
+    sync.on('status-change', renderQueue)
 
-    // Handle form submission
+    await sync.init()
+    updateStatus()
+    renderQueue()
+
     document.getElementById('todo-form').addEventListener('submit', (e) => {
       e.preventDefault()
 
       const title = document.getElementById('title').value
-      const priority = document.getElementById('priority').value
+      const priority = document.getElementById('priority').value // 'low' | 'normal' | 'high'
 
-      // In a real app, you would do:
-      // sync.push({
-      //   resource: 'todos',
-      //   method: 'POST',
-      //   payload: { title, priority }
-      // })
+      sync.push({
+        resource: 'todos',
+        method: 'POST',
+        payload: { title },
+        priority,
+      })
 
-      console.log('Would sync:', { title, priority })
       document.getElementById('title').value = ''
-
-      alert('In a real application, this would queue the operation for background sync!')
     })
-
-    console.log('SyncKit example loaded. Check README.md for integration instructions.')
   </script>
 </body>
 </html>

@@ -1,6 +1,6 @@
 {
   "name": "@oxog/synckit",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Zero-dependency offline-first data sync toolkit with micro-kernel plugin architecture",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -78,7 +78,7 @@
   "scripts": {
     "dev": "tsup --watch",
     "build": "tsup",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json && tsc --noEmit -p tsconfig.examples.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",

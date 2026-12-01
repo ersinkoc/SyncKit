@@ -331,7 +331,7 @@ interface OperationInput<TPayload = unknown> {
   metadata?: Record<string, unknown>
   /** Success callback */
   onSuccess?: (result: unknown) => void
-  /** Error callback */
+  /** Called for every failed attempt (retries continue); see the `sync-error` event's `willRetry` */
   onError?: (error: Error) => void
 }
 ```
@@ -370,9 +370,16 @@ const { operationId, rollback } = sync.push({
     console.log('Synced successfully:', result)
   },
   onError: (error) => {
-    console.error('Sync failed:', error)
-    rollback() // Revert the optimistic update
+    console.warn('Attempt failed:', error) // called for every failed attempt
   }
+})
+
+// rollback() removes the operation from the queue and cancels its retries, so call it
+// only once the final attempt has failed - not from onError.
+const off = sync.on('sync-error', (event) => {
+  if (event.operation.id !== operationId || event.willRetry) return
+  off()
+  rollback() // ...and revert the optimistic update in your UI
 })
 
 // With metadata
@@ -1024,12 +1031,13 @@ function CreatePost() {
   } = useSync()
 
   const handleSubmit = (data) => {
-    const { operationId, rollback } = push({
+    push({
       resource: 'posts',
       method: 'POST',
       payload: data,
       optimistic: true,
-      onError: () => rollback()
+      onSuccess: () => console.log('Saved'),
+      onError: (error) => console.warn('Attempt failed', error) // every failed attempt; retries continue
     })
   }
 
@@ -1372,23 +1380,25 @@ function updateUser(userId: string, updates: Partial<User>) {
   users.set(userId, { ...previousUser, ...updates })
 
   // 2. Queue for sync
-  const { rollback } = sync.push({
+  const { operationId, rollback } = sync.push({
     resource: `users/${userId}`,
     method: 'PATCH',
     payload: updates,
     optimistic: true,
-    onError: (error) => {
-      // 3. Rollback on failure
-      users.set(userId, previousUser)
-      showError(`Failed to update: ${error.message}`)
-    },
     onSuccess: () => {
       showSuccess('User updated!')
     }
   })
 
-  // Alternative: manual rollback
-  // rollback()
+  // 3. Roll back only after the final attempt failed (onError runs for every attempt,
+  //    and rollback() cancels the remaining retries)
+  const off = sync.on('sync-error', (event) => {
+    if (event.operation.id !== operationId || event.willRetry) return
+    off()
+    rollback()
+    users.set(userId, previousUser)
+    showError(`Failed to update: ${event.error.message}`)
+  })
 }
 ```
 
@@ -1844,7 +1854,7 @@ When generating code for this package:
 - Include error handling for async operations
 - Follow the configuration patterns shown in examples
 - Prefer `createSyncKit()` factory over direct `SyncKitKernel` instantiation
-- Use `optimistic: true` with a rollback handler for better UX
+- Use `optimistic: true` and call `rollback()` only on a `sync-error` event with `willRetry: false` (not from `onError`, which runs for every attempt)
 - Always provide both `onSuccess` and `onError` callbacks for user feedback
 
 ---
