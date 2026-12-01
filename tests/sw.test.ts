@@ -277,6 +277,7 @@ describe('service worker registration (page side)', () => {
       configurable: true,
       value: {
         register: vi.fn(async () => {
+          // eslint-disable-next-line @typescript-eslint/only-throw-error -- a registration that throws a non-Error value
           throw 'blocked'
         }),
         ready: failing,

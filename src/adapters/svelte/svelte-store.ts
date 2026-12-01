@@ -16,7 +16,7 @@ type Start<T> = (set: (value: T) => void, update: (fn: (value: T) => T) => void)
 const noop = (): void => {}
 
 function safeNotEqual(a: unknown, b: unknown): boolean {
-  return a != a ? b == b : a !== b || (a !== null && typeof a === 'object') || typeof a === 'function'
+  return a !== a ? b === b : a !== b || (a !== null && typeof a === 'object') || typeof a === 'function'
 }
 
 export function writable<T>(value: T, start: Start<T> = noop): Writable<T> {

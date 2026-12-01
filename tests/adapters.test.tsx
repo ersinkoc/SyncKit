@@ -216,7 +216,7 @@ describe('Vue adapter', () => {
 
   it('composables require the plugin; autoInit can be disabled', () => {
     const error = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    for (const use of [
+    for (const composable of [
       vueAdapter.useSync,
       vueAdapter.useSyncStatus,
       vueAdapter.useSyncQueue,
@@ -226,7 +226,7 @@ describe('Vue adapter', () => {
       const UsesSync = defineComponent({
         name: 'UsesSync',
         setup() {
-          use()
+          composable()
           return () => null
         },
       })

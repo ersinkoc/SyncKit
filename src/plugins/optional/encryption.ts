@@ -150,7 +150,8 @@ export class EncryptionPlugin implements Plugin {
         throw new Error(
           `Could not decrypt stored operation '${operation.id}' (wrong key or salt?): ${
             (error as Error)?.message ?? error
-          }`
+          }`,
+          { cause: error }
         )
       }
     },

@@ -396,6 +396,7 @@ async function openDatabase(dbName: string, storeName: string): Promise<IDBDatab
     const request = indexedDB.open(dbName, 1)
 
     request.onerror = () => {
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the IndexedDB error as reported (DOMException or null)
       reject(request.error)
     }
 
@@ -428,6 +429,7 @@ async function getOperationsFromDB(db: IDBDatabase, storeName: string): Promise<
     const request = transaction.objectStore(storeName).getAll()
 
     request.onerror = () => {
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the IndexedDB error as reported (DOMException or null)
       reject(request.error)
     }
 
@@ -471,10 +473,12 @@ async function updateOperationsInDB(
     }
 
     transaction.onerror = () => {
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the IndexedDB error as reported (DOMException or null)
       reject(transaction.error)
     }
 
     transaction.onabort = () => {
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the IndexedDB error as reported (DOMException or null)
       reject(transaction.error)
     }
 

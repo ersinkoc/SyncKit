@@ -106,7 +106,7 @@ export class PriorityQueue<T> {
           heap[index] = last
           // Try bubble up first, then bubble down
           const parentIndex = Math.floor((index - 1) / 2)
-          if (index > 0 && this.compare(heap[index]!, heap[parentIndex]!) < 0) {
+          if (index > 0 && this.compare(heap[index], heap[parentIndex]!) < 0) {
             this.bubbleUp(heap, index)
           } else {
             this.bubbleDown(heap, index)

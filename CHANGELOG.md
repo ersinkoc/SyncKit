@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `typesVersions` for TypeScript projects with `moduleResolution: "node"` (node10), which ignores `exports`: `@oxog/synckit/plugins`, `/sw`, `/react`, `/vue` and `/svelte` now resolve to their type declarations there.
+- `@types/react` is declared as an optional peer dependency: the declarations of `@oxog/synckit/react` import `react`, so TypeScript users of the React adapter need it (as before; it is now stated).
+
+### Changed
+
+- Errors that wrap a caught error keep it as `cause`: "Failed to install plugin …" (`use()`), "Could not decrypt stored operation …" (encryption plugin), and the localStorage storage plugin's "Stored queue … is not valid JSON" and "localStorage quota exceeded" errors. Messages are unchanged.
+- `engines.node` is `>=18` (was `>=18.0.0`, the same range).
+- Tooling: adopted oxog-standard (ESLint 10 with typescript-eslint type-checked rules, TypeScript 5.9, publint and Are The Types Wrong in `test:package`, managed CI and release workflows). Other lint fixes in the sources do not change behaviour (type-only assertion removals, `void` on internal promises that were already handled, `!==`/`===` instead of `!=`/`==` in the Svelte store's `safeNotEqual`, where both operands are the same value).
+
 ## [1.1.2] - 2026-12-01
 
 ### Fixed

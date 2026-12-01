@@ -174,7 +174,7 @@ describe('retry engine', () => {
   it('a fired retry for a vanished operation is a no-op', async () => {
     const { kit } = await setup(failing([new Error('down')]))
     const api = kit.getPlugin<any>('retry-engine')!.api
-    api.scheduleRetry({ id: 'ghost', attempts: 1 } as Operation, 5)
+    api.scheduleRetry({ id: 'ghost', attempts: 1 }, 5)
     await vi.advanceTimersByTimeAsync(10)
     expect(api.getRetryTime('ghost')).toBeNull()
     api.cancelAllRetries()

@@ -249,13 +249,17 @@ async function seedQueue(dbName: string, records: Array<Record<string, unknown>>
     const request = indexedDB.open(dbName, 1)
     request.onupgradeneeded = () => request.result.createObjectStore('operations', { keyPath: 'id' })
     request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
+    request.onerror = () =>
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the IndexedDB error as reported
+      reject(request.error)
   })
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction('operations', 'readwrite')
     records.forEach((record) => tx.objectStore('operations').put(record))
     tx.oncomplete = () => resolve()
-    tx.onerror = () => reject(tx.error)
+    tx.onerror = () =>
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the IndexedDB error as reported
+      reject(tx.error)
   })
   db.close()
 }
@@ -264,13 +268,17 @@ async function readQueue(dbName: string): Promise<Array<Record<string, unknown>>
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(dbName, 1)
     request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
+    request.onerror = () =>
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the IndexedDB error as reported
+      reject(request.error)
   })
   try {
     return await new Promise((resolve, reject) => {
       const request = db.transaction('operations', 'readonly').objectStore('operations').getAll()
       request.onsuccess = () => resolve(request.result as Array<Record<string, unknown>>)
-      request.onerror = () => reject(request.error)
+      request.onerror = () =>
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the IndexedDB error as reported
+      reject(request.error)
     })
   } finally {
     db.close()
@@ -328,6 +336,7 @@ describe('service worker branches', () => {
     await seedQueue('sw-text', [{ id: 'x', status: 'pending' }])
     const handler = createDefaultSyncHandler(
       async () => {
+        // eslint-disable-next-line @typescript-eslint/only-throw-error -- a server that throws a non-Error value
         throw 'server said no'
       },
       { dbName: 'sw-text', deferToOpenClients: false }

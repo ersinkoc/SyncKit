@@ -15,7 +15,7 @@ function kit<P = unknown>(config: Partial<SyncKitConfig<P>> & { name: string }):
     executor: async () => 'ok',
     autoSync: false,
     ...config,
-  } as SyncKitConfig<P>)
+  })
   kits.push(k)
   return k
 }

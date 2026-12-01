@@ -16,6 +16,8 @@ export default defineConfig({
   clean: true,
   minify: true,
   sourcemap: true,
+  // tsup took the target from the 1.x tsconfig (ES2020); keep that syntax level
+  target: 'es2020',
   external: ['react', 'react-dom', 'vue', 'svelte'],
   // Don't bundle peer dependencies
   noExternal: [],

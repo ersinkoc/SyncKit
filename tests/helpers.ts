@@ -46,7 +46,7 @@ export function makeKit<P = unknown, R = unknown>(
     config.executor ??
     (vi.fn(async (op: Operation<P>) => {
       return { ok: true, id: op.id } as unknown as R
-    }) as unknown as SyncKitConfig<P, R>['executor'])
+    }))
   const kit = createSyncKit<P, R>({
     name: `test-${++counter}`,
     storage: 'memory',
@@ -55,6 +55,6 @@ export function makeKit<P = unknown, R = unknown>(
       calls.push(op)
       return executor(op)
     },
-  } as SyncKitConfig<P, R>)
+  })
   return { kit, calls }
 }

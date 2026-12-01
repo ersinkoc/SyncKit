@@ -242,7 +242,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
       if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string') continue
       let op = copyOperation(raw as Operation<TPayload>)
       for (const hook of hooks) {
-        op = (await hook(op as Operation)) as Operation<TPayload>
+        op = (await hook(op)) as Operation<TPayload>
       }
       if (!PRIORITIES.includes(op.priority)) op.priority = 'normal'
       restored.push(op)
@@ -322,7 +322,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     for (const plugin of this.getPlugins()) {
       const hook = plugin.hooks?.beforePush
       if (!hook) continue
-      const result = hook(modifiedOp as OperationInput)
+      const result = hook(modifiedOp)
       if (isThenable(result)) {
         throw new TypeError(
           `Plugin '${plugin.name}': beforePush must be synchronous (push() is synchronous)`
@@ -387,14 +387,14 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     }
 
     // Add to queue and persist
-    queueManager.enqueue(op as Operation)
+    queueManager.enqueue(op)
     void this.persistQueue()
 
     // Run afterPush hooks
     for (const plugin of this.getPlugins()) {
       const hook = plugin.hooks?.afterPush
       if (hook) {
-        this.runHookSafely(plugin.name, 'afterPush', () => hook(op as Operation))
+        this.runHookSafely(plugin.name, 'afterPush', () => hook(op))
       }
     }
 
@@ -402,7 +402,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     this.emit({
       type: 'push',
       timestamp: Date.now(),
-      operation: op as Operation,
+      operation: op,
       optimistic: modifiedOp.optimistic || false,
     })
 
@@ -573,7 +573,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
       const hook = plugin.hooks?.groupForSync
       if (!hook) continue
       try {
-        const groups = hook(pending as Operation[])
+        const groups = hook(pending)
         const allowed = new Set(pending.map((op) => op.id))
         const first = groups?.find((g) => Array.isArray(g) && g.length > 0)
         const group = first?.filter((op) => allowed.has(op.id)) ?? []
@@ -666,7 +666,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     const serverData = meta?.serverData
     const start = Date.now()
     const done = this.applyConflictResolution(op, start, resolution, serverData)
-    this.trackInFlight(op.id, done)
+    void this.trackInFlight(op.id, done)
     void done.then(() => {
       if (this.online && !this.paused && !this.destroyed) {
         this.requestSync()
@@ -879,7 +879,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
 
     for (const op of group) {
       let resolveResult!: (result: SyncResult<TResult>) => void
-      this.trackInFlight(op.id, new Promise((resolve) => (resolveResult = resolve)))
+      void this.trackInFlight(op.id, new Promise((resolve) => (resolveResult = resolve)))
       settle.set(op.id, resolveResult)
       const start = Date.now()
       const proceed = await this.beginOperation(op)
@@ -910,7 +910,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
       }
       const hookPlugin = this.getPlugins().find((p) => p.hooks?.executeBatch)
       const values = hookPlugin
-        ? await hookPlugin.hooks!.executeBatch!(prepared as Operation[])
+        ? await hookPlugin.hooks!.executeBatch!(prepared)
         : undefined
       if (values !== undefined) {
         if (!Array.isArray(values) || values.length !== ready.length) {
@@ -950,7 +950,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
       type: 'batch-complete',
       timestamp: Date.now(),
       batchId,
-      results: batchResults as SyncResult[],
+      results: batchResults,
       allSuccessful: batchResults.every((r) => r.success),
     })
 
@@ -971,7 +971,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     this.emit({
       type: 'sync-start',
       timestamp: Date.now(),
-      operation: op as Operation,
+      operation: op,
     })
 
     for (const plugin of this.getPlugins()) {
@@ -979,7 +979,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
       if (!hook) continue
       let shouldContinue: boolean
       try {
-        shouldContinue = await hook(op as Operation)
+        shouldContinue = await hook(op)
       } catch (error) {
         return this.completeOperation(op, startTime, { ok: false, error: toError(error) })
       }
@@ -1010,7 +1010,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     for (const plugin of this.getPlugins()) {
       const hook = plugin.hooks?.beforeExecute
       if (hook) {
-        prepared = (await hook(prepared as Operation)) as Operation<TPayload>
+        prepared = (await hook(prepared)) as Operation<TPayload>
       }
     }
     return prepared
@@ -1030,7 +1030,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
       let isConflict = false
       if (resolver) {
         try {
-          isConflict = resolver.detect(op as Operation, outcome.ok ? outcome.value : outcome.error)
+          isConflict = resolver.detect(op, outcome.ok ? outcome.value : outcome.error)
         } catch (error) {
           console.error('[synckit] Error detecting conflict:', error)
         }
@@ -1093,7 +1093,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     this.emit({
       type: 'sync-success',
       timestamp: Date.now(),
-      operation: op as Operation,
+      operation: op,
       result,
       duration: Date.now() - startTime,
     })
@@ -1154,7 +1154,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     this.emit({
       type: 'sync-error',
       timestamp: Date.now(),
-      operation: op as Operation,
+      operation: op,
       error,
       willRetry: typeof op.nextRetryAt === 'number',
       attempt: op.attempts,
@@ -1186,7 +1186,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     }
 
     const conflict: ConflictData = {
-      operation: op as Operation,
+      operation: op,
       serverData,
       localData: op.payload,
       serverTimestamp: extractServerTimestamp(response, serverData),
@@ -1230,7 +1230,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     this.emit({
       type: 'conflict',
       timestamp: Date.now(),
-      operation: op as Operation,
+      operation: op,
       serverData,
       localData: op.payload,
       resolution,
@@ -1267,7 +1267,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     this.emit({
       type: 'conflict',
       timestamp: now,
-      operation: op as Operation,
+      operation: op,
       serverData: conflict.serverData,
       localData: conflict.localData,
       resolution: null,
@@ -1307,7 +1307,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
 
     const merged = typeof resolution === 'object'
     if (merged) {
-      op.payload = (resolution as { merged: TPayload }).merged
+      op.payload = (resolution).merged
     }
     if (op.status !== 'conflict') {
       op.attempts++
@@ -1340,7 +1340,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
       const hook = plugin.hooks?.afterSync
       if (hook) {
         try {
-          await hook(op as Operation, result as SyncResult)
+          await hook(op, result)
         } catch (error) {
           console.error(`[synckit] Error in afterSync hook of plugin '${plugin.name}':`, error)
         }
@@ -1413,7 +1413,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     const hooks: NonNullable<PluginHooks[K]>[] = []
     for (const plugin of this.getPlugins()) {
       const hook = plugin.hooks?.[name]
-      if (hook) hooks.push(hook as NonNullable<PluginHooks[K]>)
+      if (hook) hooks.push(hook)
     }
     return hooks
   }

@@ -68,7 +68,9 @@ export class PluginRegistry {
       // Rollback if install fails
       this.plugins.delete(plugin.name)
       wrapper.unsubscribes.forEach((unsub) => unsub())
-      throw new Error(`Failed to install plugin '${plugin.name}': ${(error as Error)?.message ?? String(error)}`)
+      throw new Error(`Failed to install plugin '${plugin.name}': ${(error as Error)?.message ?? String(error)}`, {
+        cause: error,
+      })
     }
   }
 

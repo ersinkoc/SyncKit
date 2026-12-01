@@ -466,6 +466,7 @@ describe('failures', () => {
       autoSync: false,
       retry: { maxAttempts: 1 },
       executor: async () => {
+        // eslint-disable-next-line @typescript-eslint/only-throw-error -- an executor that throws a non-Error value
         throw 'plain string'
       },
     })

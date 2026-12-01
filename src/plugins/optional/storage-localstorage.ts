@@ -77,7 +77,8 @@ export class LocalStoragePlugin implements Plugin, StorageAdapter {
     } catch (error) {
       // Do not silently drop (and later overwrite) the stored queue
       throw new Error(
-        `Stored queue under '${this.storageKey}' is not valid JSON: ${(error as Error).message}`
+        `Stored queue under '${this.storageKey}' is not valid JSON: ${(error as Error).message}`,
+        { cause: error }
       )
     }
     return Array.isArray(parsed) ? (parsed as Operation[]) : []
@@ -110,7 +111,8 @@ export class LocalStoragePlugin implements Plugin, StorageAdapter {
       // Handle quota exceeded error
       if ((error as Error)?.name === 'QuotaExceededError') {
         throw new Error(
-          'localStorage quota exceeded. Consider using IndexedDB or clearing old operations.'
+          'localStorage quota exceeded. Consider using IndexedDB or clearing old operations.',
+          { cause: error }
         )
       }
       throw error

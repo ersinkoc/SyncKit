@@ -86,6 +86,7 @@ export function createSyncKit<TPayload = unknown, TResult = unknown>(options: Sy
       app.config.globalProperties.$synckit = kernel
 
       // Handle app unmount
+      // eslint-disable-next-line @typescript-eslint/unbound-method -- called below with the app as `this`
       const originalUnmount = app.unmount
       app.unmount = function () {
         kernel.destroy().catch((error) => {
