@@ -320,7 +320,7 @@ describe('localStorage persistence', () => {
 
   it('maps quota errors', async () => {
     const adapter = localStoragePlugin()
-    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation(() => {
       throw Object.assign(new Error('full'), { name: 'QuotaExceededError' })
     })
     await expect(adapter.setAll([])).rejects.toThrow(/quota exceeded/)
