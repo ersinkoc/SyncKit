@@ -60,7 +60,12 @@ describe('IndexedDB persistence', () => {
     await first.init()
     // Explicit ids that sort in reverse order in IndexedDB (keyPath order)
     for (let i = 0; i < 20; i++) {
-      first.push({ id: `op-${String(99 - i).padStart(2, '0')}`, resource: 'a', method: 'POST', payload: i })
+      first.push({
+        id: `op-${String(99 - i).padStart(2, '0')}`,
+        resource: 'a',
+        method: 'POST',
+        payload: i,
+      })
     }
     await settle()
     await first.destroy()
@@ -132,8 +137,36 @@ describe('IndexedDB persistence', () => {
   it('drops operations that completed but were not yet removed', async () => {
     const storage = memoryStorage()
     await storage.setAll([
-      { id: 'done', resource: 'a', method: 'POST', payload: 1, priority: 'normal', status: 'success', createdAt: 1, updatedAt: 1, attempts: 1, lastAttempt: 1, lastError: null, batchId: null, metadata: {} },
-      { id: 'legacy', resource: 'a', method: 'POST', payload: 2, priority: 'bogus' as any, status: 'pending', createdAt: 2, updatedAt: 2, attempts: 0, lastAttempt: null, lastError: null, batchId: null, metadata: undefined as any },
+      {
+        id: 'done',
+        resource: 'a',
+        method: 'POST',
+        payload: 1,
+        priority: 'normal',
+        status: 'success',
+        createdAt: 1,
+        updatedAt: 1,
+        attempts: 1,
+        lastAttempt: 1,
+        lastError: null,
+        batchId: null,
+        metadata: {},
+      },
+      {
+        id: 'legacy',
+        resource: 'a',
+        method: 'POST',
+        payload: 2,
+        priority: 'bogus' as any,
+        status: 'pending',
+        createdAt: 2,
+        updatedAt: 2,
+        attempts: 0,
+        lastAttempt: null,
+        lastError: null,
+        batchId: null,
+        metadata: undefined as any,
+      },
     ])
     const getAll = storage.getAll.bind(storage)
     storage.getAll = async () => [...(await getAll()), null as any]
@@ -207,8 +240,19 @@ describe('IndexedDB adapter', () => {
     await expect(adapter.getAll()).rejects.toThrow(/not initialized/)
     await Promise.all([adapter.init(), adapter.init()])
     const op = (id: string): Operation => ({
-      id, resource: 'r', method: 'POST', payload: { id }, priority: 'normal', status: 'pending',
-      createdAt: 1, updatedAt: 1, attempts: 0, lastAttempt: null, lastError: null, batchId: null, metadata: {},
+      id,
+      resource: 'r',
+      method: 'POST',
+      payload: { id },
+      priority: 'normal',
+      status: 'pending',
+      createdAt: 1,
+      updatedAt: 1,
+      attempts: 0,
+      lastAttempt: null,
+      lastError: null,
+      batchId: null,
+      metadata: {},
     })
     await adapter.set('a', op('a'))
     await adapter.setAll([op('b'), op('c')])

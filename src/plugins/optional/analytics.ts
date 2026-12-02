@@ -147,8 +147,7 @@ export class AnalyticsPlugin implements Plugin {
   type = 'optional' as const
 
   private kernel?: SyncKit
-  private options: Required<Omit<AnalyticsOptions, 'onEvent'>> &
-    Pick<AnalyticsOptions, 'onEvent'>
+  private options: Required<Omit<AnalyticsOptions, 'onEvent'>> & Pick<AnalyticsOptions, 'onEvent'>
   private metrics: AnalyticsMetric = {
     totalQueued: 0,
     totalSynced: 0,

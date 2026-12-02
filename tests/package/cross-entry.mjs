@@ -5,7 +5,12 @@ import * as vue from '@oxog/synckit/vue'
 
 const store = createSyncStore({ name: 'x', storage: 'memory', executor: async () => 1 })
 assert.ok(store.kernel instanceof SyncKitKernel, 'svelte entry must use the shared kernel')
-const plugin = vue.createSyncKit({ name: 'y', storage: 'memory', autoInit: false, executor: async () => 1 })
+const plugin = vue.createSyncKit({
+  name: 'y',
+  storage: 'memory',
+  autoInit: false,
+  executor: async () => 1,
+})
 assert.ok(plugin.kernel instanceof SyncKitKernel, 'vue entry must use the shared kernel')
 await store.ready
 await store.destroy()

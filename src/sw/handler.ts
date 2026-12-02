@@ -74,7 +74,10 @@ interface ServiceWorkerScopeLike {
   skipWaiting(): Promise<void>
   clients: {
     claim(): Promise<void>
-    matchAll(options?: { includeUncontrolled?: boolean; type?: string }): Promise<WindowClientLike[]>
+    matchAll(options?: {
+      includeUncontrolled?: boolean
+      type?: string
+    }): Promise<WindowClientLike[]>
     get(id: string): Promise<WindowClientLike | undefined>
   }
 }
@@ -380,7 +383,8 @@ export async function processSyncQueue(
     )
     operations.sort(
       (a, b) =>
-        (PRIORITY_RANK[a.priority ?? 'normal'] ?? 2) - (PRIORITY_RANK[b.priority ?? 'normal'] ?? 2) ||
+        (PRIORITY_RANK[a.priority ?? 'normal'] ?? 2) -
+          (PRIORITY_RANK[b.priority ?? 'normal'] ?? 2) ||
         (a.seq ?? Number.POSITIVE_INFINITY) - (b.seq ?? Number.POSITIVE_INFINITY) ||
         (a.createdAt ?? 0) - (b.createdAt ?? 0)
     )
@@ -398,8 +402,14 @@ export async function processSyncQueue(
     const failed: StoredOperation[] = []
     operations.forEach((op, i) => (results[i] instanceof Error ? failed : synced).push(op))
 
-    await updateOperationsInDB(db, storeName, synced, failed, results, operations, (op, error) =>
-      (op.attempts ?? 0) + 1 < maxAttempts && isRetryableError(error, retryOn)
+    await updateOperationsInDB(
+      db,
+      storeName,
+      synced,
+      failed,
+      results,
+      operations,
+      (op, error) => (op.attempts ?? 0) + 1 < maxAttempts && isRetryableError(error, retryOn)
     )
     return {
       deferred: false,

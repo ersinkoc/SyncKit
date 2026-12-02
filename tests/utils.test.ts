@@ -15,11 +15,15 @@ import type { Operation } from '../src/types'
 
 describe('backoff', () => {
   it('computes documented sequences', () => {
-    expect([1, 2, 3, 10].map((a) => exponentialBackoff(a, 1000, 30000))).toEqual([1000, 2000, 4000, 30000])
+    expect([1, 2, 3, 10].map((a) => exponentialBackoff(a, 1000, 30000))).toEqual([
+      1000, 2000, 4000, 30000,
+    ])
     expect([1, 2, 3].map((a) => linearBackoff(a, 1000, 2500))).toEqual([1000, 2000, 2500])
     // 1.0.0 returned 1, 2, 3, 5, 8 (shifted by one) despite documenting 1, 1, 2, 3, 5
     expect([0, 1, 2, 3, 4, 5, 6].map(fibonacci)).toEqual([1, 1, 1, 2, 3, 5, 8])
-    expect([1, 2, 3, 4, 5].map((a) => fibonacciBackoff(a, 1000, 30000))).toEqual([1000, 1000, 2000, 3000, 5000])
+    expect([1, 2, 3, 4, 5].map((a) => fibonacciBackoff(a, 1000, 30000))).toEqual([
+      1000, 1000, 2000, 3000, 5000,
+    ])
     expect(calculateBackoff(3, 1000, 30000, 'linear')).toBe(3000)
     expect(calculateBackoff(3, 1000, 30000, 'unknown' as any)).toBe(1000)
     expect(calculateBackoff(3, 1000, 5000, (a, b) => a * b * 10)).toBe(5000)
@@ -48,7 +52,11 @@ describe('PriorityQueue', () => {
     expect(q.peek()).toBe(100)
     const out: number[] = []
     while (!q.isEmpty) out.push(q.dequeue()!)
-    expect(out).toEqual([100, ...Array.from({ length: 25 }, (_, i) => i * 2), ...Array.from({ length: 25 }, (_, i) => i * 2 + 1)])
+    expect(out).toEqual([
+      100,
+      ...Array.from({ length: 25 }, (_, i) => i * 2),
+      ...Array.from({ length: 25 }, (_, i) => i * 2 + 1),
+    ])
   })
 
   it('removes items and honours explicit order keys', () => {
@@ -105,8 +113,20 @@ describe('base64', () => {
 
 describe('queue manager', () => {
   const op = (id: string, extra: Partial<Operation> = {}): Operation => ({
-    id, resource: 'r', method: 'POST', payload: null, priority: 'normal', status: 'pending', createdAt: 1,
-    updatedAt: 1, attempts: 0, lastAttempt: null, lastError: null, batchId: null, metadata: {}, ...extra,
+    id,
+    resource: 'r',
+    method: 'POST',
+    payload: null,
+    priority: 'normal',
+    status: 'pending',
+    createdAt: 1,
+    updatedAt: 1,
+    attempts: 0,
+    lastAttempt: null,
+    lastError: null,
+    batchId: null,
+    metadata: {},
+    ...extra,
   })
 
   it('supports the full API and reports changes', () => {
@@ -136,7 +156,9 @@ describe('queue manager', () => {
     expect(api.remove('nope')).toBe(false)
     api.clear()
     expect(api.dequeue()).toBeUndefined()
-    expect(events[events.length - 1]).toMatchObject({ removed: [expect.objectContaining({ id: 'b' })] })
+    expect(events[events.length - 1]).toMatchObject({
+      removed: [expect.objectContaining({ id: 'b' })],
+    })
     qm.uninstall()
   })
 })

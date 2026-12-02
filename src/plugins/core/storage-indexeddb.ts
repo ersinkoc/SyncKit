@@ -158,8 +158,10 @@ export class IndexedDBStoragePlugin implements Plugin, StorageAdapter {
           resolve(result)
         }
       }
-      transaction.onerror = () => fail(transaction.error ?? new Error('IndexedDB transaction failed'))
-      transaction.onabort = () => fail(transaction.error ?? new Error('IndexedDB transaction aborted'))
+      transaction.onerror = () =>
+        fail(transaction.error ?? new Error('IndexedDB transaction failed'))
+      transaction.onabort = () =>
+        fail(transaction.error ?? new Error('IndexedDB transaction aborted'))
 
       try {
         const request = action(transaction.objectStore(this.storeName))

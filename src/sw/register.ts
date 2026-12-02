@@ -108,14 +108,11 @@ export async function registerServiceWorker(
 
     // Auto-update check (the interval does not keep a Node.js process alive)
     if (autoUpdateInterval > 0) {
-      const timer = setInterval(
-        () => {
-          registration.update().catch((error) => {
-            console.error('Failed to check for service worker updates:', error)
-          })
-        },
-        autoUpdateInterval
-      )
+      const timer = setInterval(() => {
+        registration.update().catch((error) => {
+          console.error('Failed to check for service worker updates:', error)
+        })
+      }, autoUpdateInterval)
       ;(timer as { unref?: () => void }).unref?.()
     }
 

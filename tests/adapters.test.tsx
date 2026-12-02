@@ -62,7 +62,10 @@ describe('React adapter', () => {
       )
     }
     await render(
-      <SyncKitProvider config={{ ...config(() => gate.promise), retry: { maxAttempts: 1 } }} fallback={<i>loading</i>}>
+      <SyncKitProvider
+        config={{ ...config(() => gate.promise), retry: { maxAttempts: 1 } }}
+        fallback={<i>loading</i>}
+      >
         <Child />
       </SyncKitProvider>
     )
@@ -72,7 +75,9 @@ describe('React adapter', () => {
       api!.pause()
       opId = api!.push({ resource: 'a', method: 'POST', payload: 1 }).operationId
     })
-    expect(container.textContent).toBe('pending=1 failed=0 queue=1 op=pending online=true paused=true')
+    expect(container.textContent).toBe(
+      'pending=1 failed=0 queue=1 op=pending online=true paused=true'
+    )
 
     await act(async () => {
       api!.resume()
@@ -80,22 +85,35 @@ describe('React adapter', () => {
       await flush(5)
     })
     // 1.0.0 never re-rendered on pending -> failed (status-change was never emitted)
-    expect(container.textContent).toBe('pending=0 failed=1 queue=1 op=failed online=true paused=false')
+    expect(container.textContent).toBe(
+      'pending=0 failed=1 queue=1 op=failed online=true paused=false'
+    )
     expect(api!.requeue(opId)).toBe(true)
   })
 
   it('renders the fallback, then children; reports init errors', async () => {
     const onError = vi.fn()
     await render(
-      <SyncKitProvider config={{ ...config(), storage: 'nope' as any }} onError={onError} fallback={<i>loading</i>}>
+      <SyncKitProvider
+        config={{ ...config(), storage: 'nope' as any }}
+        onError={onError}
+        fallback={<i>loading</i>}
+      >
         <b>child</b>
       </SyncKitProvider>
     )
     expect(container.textContent).toBe('loading')
-    expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/Unknown storage/) }))
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/Unknown storage/) })
+    )
 
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const failingStorage = { init: async () => { throw new Error('init failed') }, close: async () => {} } as any
+    const failingStorage = {
+      init: async () => {
+        throw new Error('init failed')
+      },
+      close: async () => {},
+    } as any
     await act(async () => root!.unmount())
     await render(
       <SyncKitProvider config={{ ...config(), storage: failingStorage }}>
@@ -116,7 +134,13 @@ describe('React adapter', () => {
   it('creates exactly one live instance under StrictMode and cleans up listeners', async () => {
     const add = vi.spyOn(window, 'addEventListener')
     const remove = vi.spyOn(window, 'removeEventListener')
-    const plugin = { name: 'p', version: '1', type: 'optional' as const, install: vi.fn(), uninstall: vi.fn() }
+    const plugin = {
+      name: 'p',
+      version: '1',
+      type: 'optional' as const,
+      install: vi.fn(),
+      uninstall: vi.fn(),
+    }
     await render(
       <StrictMode>
         <SyncKitProvider config={config()} plugins={[plugin]}>
@@ -136,7 +160,13 @@ describe('React adapter', () => {
 
   it('hooks throw outside the provider', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    for (const hook of [useSync, useSyncStatus, useSyncQueue, useOnline, () => useSyncOperation('x')]) {
+    for (const hook of [
+      useSync,
+      useSyncStatus,
+      useSyncQueue,
+      useOnline,
+      () => useSyncOperation('x'),
+    ]) {
       const Bad = () => {
         hook()
         return null
@@ -245,7 +275,14 @@ describe('Vue adapter', () => {
 
   it('reports init and destroy failures', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const plugin = vueAdapter.createSyncKit({ ...config(), storage: { init: async () => { throw new Error('x') } } as any })
+    const plugin = vueAdapter.createSyncKit({
+      ...config(),
+      storage: {
+        init: async () => {
+          throw new Error('x')
+        },
+      } as any,
+    })
     const app = createApp(defineComponent({ setup: () => () => null }))
     app.use(plugin)
     app.mount(document.createElement('div'))
@@ -260,7 +297,11 @@ describe('Vue adapter', () => {
 
 describe('Svelte adapter', () => {
   it('exposes stores that follow the queue', async () => {
-    const store = createSyncStore<number>({ ...config(), autoSync: false, retry: { maxAttempts: 1 } })
+    const store = createSyncStore<number>({
+      ...config(),
+      autoSync: false,
+      retry: { maxAttempts: 1 },
+    })
     await store.ready
     const status = createStatusStore(store.kernel)
     const queue = createQueueStore(store.kernel)
@@ -296,7 +337,14 @@ describe('Svelte adapter', () => {
 
   it('reports init failures', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    const store = createSyncStore({ ...config(), storage: { init: async () => { throw new Error('x') } } as any })
+    const store = createSyncStore({
+      ...config(),
+      storage: {
+        init: async () => {
+          throw new Error('x')
+        },
+      } as any,
+    })
     await expect(store.ready).rejects.toThrow('x')
     expect(error).toHaveBeenCalled()
   })

@@ -96,9 +96,10 @@ function copyOperation<T>(op: Operation<T>): Operation<T> {
  * SyncKit Kernel - micro-kernel implementation.
  * Coordinates plugins and delegates most work to them.
  */
-export class SyncKitKernel<TPayload = unknown, TResult = unknown>
-  implements SyncKit<TPayload, TResult>
-{
+export class SyncKitKernel<TPayload = unknown, TResult = unknown> implements SyncKit<
+  TPayload,
+  TResult
+> {
   private eventBus: EventBus
   private pluginRegistry: PluginRegistry
   private options: KernelOptions<TPayload, TResult>
@@ -330,7 +331,11 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
       }
     }
 
-    if (!modifiedOp || typeof modifiedOp.resource !== 'string' || typeof modifiedOp.method !== 'string') {
+    if (
+      !modifiedOp ||
+      typeof modifiedOp.resource !== 'string' ||
+      typeof modifiedOp.method !== 'string'
+    ) {
       throw new TypeError('Operation requires string `resource` and `method`')
     }
     const priority = modifiedOp.priority || 'normal'
@@ -948,9 +953,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
         prepared.push(await this.prepareExecution(op))
       }
       const hookPlugin = this.getPlugins().find((p) => p.hooks?.executeBatch)
-      const values = hookPlugin
-        ? await hookPlugin.hooks!.executeBatch!(prepared)
-        : undefined
+      const values = hookPlugin ? await hookPlugin.hooks!.executeBatch!(prepared) : undefined
       if (values !== undefined) {
         if (!Array.isArray(values) || values.length !== ready.length) {
           throw new Error(
@@ -975,7 +978,10 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
       if (!outcome) {
         // No batch executor: run the regular executor for this operation
         try {
-          outcome = { ok: true, value: await this.options.executor(await this.prepareExecution(op)) }
+          outcome = {
+            ok: true,
+            value: await this.options.executor(await this.prepareExecution(op)),
+          }
         } catch (error) {
           outcome = { ok: false, error: toError(error) }
         }
@@ -1279,7 +1285,12 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
       resolution,
     })
 
-    return this.applyConflictResolution(op, startTime, resolution as ConflictResolution<TPayload>, serverData)
+    return this.applyConflictResolution(
+      op,
+      startTime,
+      resolution as ConflictResolution<TPayload>,
+      serverData
+    )
   }
 
   private isValidResolution(resolution: unknown): resolution is ConflictResolution {
@@ -1303,7 +1314,10 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     op.attempts++
     op.lastAttempt = now
     op.lastError = 'Conflict: waiting for manual resolution'
-    op.metadata.conflict = { resolution: null, serverData: conflict.serverData } satisfies ConflictMeta
+    op.metadata.conflict = {
+      resolution: null,
+      serverData: conflict.serverData,
+    } satisfies ConflictMeta
     this.setOperationStatus(op, { status: 'conflict', nextRetryAt: null })
     void this.persistQueue()
 
@@ -1350,7 +1364,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
 
     const merged = typeof resolution === 'object'
     if (merged) {
-      op.payload = (resolution).merged
+      op.payload = resolution.merged
     }
     if (op.status !== 'conflict') {
       op.attempts++

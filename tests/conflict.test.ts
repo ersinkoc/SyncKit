@@ -1,9 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
 import { conflictResolver } from '../src/index'
-import {
-  extractServerData,
-  extractServerTimestamp,
-} from '../src/plugins/core/conflict-resolver'
+import { extractServerData, extractServerTimestamp } from '../src/plugins/core/conflict-resolver'
 import type { ConflictData, ConflictEvent, Operation, SyncKitConfig } from '../src/types'
 import { httpError, makeKit, waitFor } from './helpers'
 
@@ -45,10 +42,19 @@ describe('conflict resolution', () => {
     const { kit, conflicts } = await setup({ conflictStrategy: 'server-wins', executor })
     kit.push({ resource: 'docs/1', method: 'PUT', payload: { title: 'mine' }, onSuccess })
     const [result] = await kit.sync()
-    expect(result).toMatchObject({ success: true, conflict: true, conflictResolution: 'server', result: server })
+    expect(result).toMatchObject({
+      success: true,
+      conflict: true,
+      conflictResolution: 'server',
+      result: server,
+    })
     expect(onSuccess).toHaveBeenCalledWith(server)
     expect(seen).toHaveLength(1)
-    expect(conflicts[0]).toMatchObject({ serverData: server, localData: { title: 'mine' }, resolution: 'server' })
+    expect(conflicts[0]).toMatchObject({
+      serverData: server,
+      localData: { title: 'mine' },
+      resolution: 'server',
+    })
     expect(kit.getQueue()).toEqual([])
   })
 
@@ -56,7 +62,11 @@ describe('conflict resolution', () => {
     const { executor } = conflictingServer({ title: 'server' })
     const { kit } = await setup({ conflictStrategy: 'server-wins', executor })
     kit.configure({ conflictStrategy: 'manual' })
-    const { operationId } = kit.push({ resource: 'docs/1', method: 'PUT', payload: { title: 'mine' } })
+    const { operationId } = kit.push({
+      resource: 'docs/1',
+      method: 'PUT',
+      payload: { title: 'mine' },
+    })
     await kit.sync()
     expect(kit.getOperation(operationId)?.status).toBe('conflict')
     kit.remove(operationId)
@@ -77,7 +87,10 @@ describe('conflict resolution', () => {
       [true, false, null],
     ])
     expect(seen).toHaveLength(2)
-    expect(seen[1]!.metadata.conflict).toEqual({ resolution: 'client', serverData: { title: 'server' } })
+    expect(seen[1]!.metadata.conflict).toEqual({
+      resolution: 'client',
+      serverData: { title: 'server' },
+    })
     expect(kit.getQueue()).toEqual([])
   })
 
@@ -120,7 +133,11 @@ describe('conflict resolution', () => {
         throw httpError(409, { data: { title: 'server' } })
       },
     })
-    const { operationId } = kit.push({ resource: 'docs/1', method: 'PUT', payload: { title: 'mine' } })
+    const { operationId } = kit.push({
+      resource: 'docs/1',
+      method: 'PUT',
+      payload: { title: 'mine' },
+    })
     const results = await kit.sync()
     expect(results).toHaveLength(2)
     expect(results[1]!.error!.message).toMatch(/Conflict persisted/)
@@ -131,7 +148,11 @@ describe('conflict resolution', () => {
   it("'manual' parks the operation until resolveConflict()", async () => {
     const { executor, seen } = conflictingServer({ title: 'server' })
     const { kit, conflicts } = await setup({ conflictStrategy: 'manual', executor })
-    const { operationId } = kit.push({ resource: 'docs/1', method: 'PUT', payload: { title: 'mine' } })
+    const { operationId } = kit.push({
+      resource: 'docs/1',
+      method: 'PUT',
+      payload: { title: 'mine' },
+    })
     kit.push({ resource: 'other', method: 'POST', payload: { title: 'unrelated' } })
     const results = await kit.sync()
     expect(results[0]).toMatchObject({ success: false, conflict: true, conflictResolution: null })
@@ -151,7 +172,12 @@ describe('conflict resolution', () => {
     const { executor, seen } = conflictingServer({ title: 'server' })
     const { kit } = await setup({ conflictStrategy: 'manual', executor })
     const onSuccess = vi.fn()
-    const { operationId } = kit.push({ resource: 'docs/1', method: 'PUT', payload: { title: 'mine' }, onSuccess })
+    const { operationId } = kit.push({
+      resource: 'docs/1',
+      method: 'PUT',
+      payload: { title: 'mine' },
+      onSuccess,
+    })
     await kit.sync()
     expect(kit.resolveConflict(operationId, 'server')).toBe(true)
     await waitFor(() => onSuccess.mock.calls.length === 1)
@@ -164,7 +190,11 @@ describe('conflict resolution', () => {
     const storage = memoryStorage()
     const { executor } = conflictingServer({ title: 'server' })
     const first = await setup({ conflictStrategy: 'manual', executor, storage })
-    const { operationId } = first.kit.push({ resource: 'docs/1', method: 'PUT', payload: { title: 'mine' } })
+    const { operationId } = first.kit.push({
+      resource: 'docs/1',
+      method: 'PUT',
+      payload: { title: 'mine' },
+    })
     await first.kit.sync()
     await first.kit.destroy()
 
@@ -180,8 +210,22 @@ describe('conflict resolution', () => {
       conflictStrategy: 'client-wins',
       executor,
       plugins: [
-        { name: 'skip', version: '1', type: 'optional', install() {}, uninstall() {}, hooks: { onConflict: () => undefined } },
-        { name: 'srv', version: '1', type: 'optional', install() {}, uninstall() {}, hooks: { onConflict: async () => 'server' as const } },
+        {
+          name: 'skip',
+          version: '1',
+          type: 'optional',
+          install() {},
+          uninstall() {},
+          hooks: { onConflict: () => undefined },
+        },
+        {
+          name: 'srv',
+          version: '1',
+          type: 'optional',
+          install() {},
+          uninstall() {},
+          hooks: { onConflict: async () => 'server' as const },
+        },
       ],
     })
     kit.push({ resource: 'docs/1', method: 'PUT', payload: { title: 'mine' } })
@@ -190,7 +234,12 @@ describe('conflict resolution', () => {
 
   it('invalid resolutions and missing custom resolvers fail the operation', async () => {
     const { executor } = conflictingServer({ title: 'server' })
-    const bad = await setup({ conflictStrategy: 'custom', onConflict: async () => 'nonsense' as any, executor, retry: { maxAttempts: 1 } })
+    const bad = await setup({
+      conflictStrategy: 'custom',
+      onConflict: async () => 'nonsense' as any,
+      executor,
+      retry: { maxAttempts: 1 },
+    })
     bad.kit.push({ resource: 'docs/1', method: 'PUT', payload: { title: 'mine' } })
     expect((await bad.kit.sync())[0]!.error!.message).toMatch(/Invalid conflict resolution/)
 
@@ -204,11 +253,26 @@ describe('conflict resolution', () => {
       conflictStrategy: 'server-wins',
       executor: async () => ({ version: 3, etag: 'b', data: { title: 'server' } }),
     })
-    kit.push({ resource: 'docs/1', method: 'PUT', payload: { title: 'mine' }, metadata: { version: 2 } })
+    kit.push({
+      resource: 'docs/1',
+      method: 'PUT',
+      payload: { title: 'mine' },
+      metadata: { version: 2 },
+    })
     expect((await kit.sync())[0]).toMatchObject({ conflict: true, result: { title: 'server' } })
-    kit.push({ resource: 'docs/1', method: 'PUT', payload: { title: 'mine' }, metadata: { etag: 'a' } })
+    kit.push({
+      resource: 'docs/1',
+      method: 'PUT',
+      payload: { title: 'mine' },
+      metadata: { etag: 'a' },
+    })
     expect((await kit.sync())[0]!.conflict).toBe(true)
-    kit.push({ resource: 'docs/1', method: 'PUT', payload: { title: 'mine' }, metadata: { version: 3, etag: 'b' } })
+    kit.push({
+      resource: 'docs/1',
+      method: 'PUT',
+      payload: { title: 'mine' },
+      metadata: { version: 3, etag: 'b' },
+    })
     expect((await kit.sync())[0]!.conflict).toBe(false)
   })
 
@@ -274,7 +338,9 @@ describe('conflict resolver API', () => {
     expect(extractServerData(new Error('x'))).toBeUndefined()
     expect(extractServerData({ a: 1 })).toEqual({ a: 1 })
     expect(extractServerTimestamp({ serverTimestamp: 5 }, null)).toBe(5)
-    expect(extractServerTimestamp({}, { updated_at: '2020-01-01T00:00:00Z' })).toBe(Date.UTC(2020, 0, 1))
+    expect(extractServerTimestamp({}, { updated_at: '2020-01-01T00:00:00Z' })).toBe(
+      Date.UTC(2020, 0, 1)
+    )
     expect(extractServerTimestamp({}, { modifiedAt: new Date(7) })).toBe(7)
     expect(extractServerTimestamp({}, { timestamp: 'garbage' })).toBeNaN()
     expect(extractServerTimestamp({}, { updatedAt: ' ' })).toBeNaN()

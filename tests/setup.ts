@@ -10,7 +10,11 @@ import { beforeEach } from 'vitest'
 // undefined without --localstorage-file), so give each test file in-memory ones.
 for (const name of ['localStorage', 'sessionStorage'] as const) {
   if (!(globalThis[name] instanceof Storage)) {
-    Object.defineProperty(globalThis, name, { value: new Storage(), configurable: true, writable: true })
+    Object.defineProperty(globalThis, name, {
+      value: new Storage(),
+      configurable: true,
+      writable: true,
+    })
   }
 }
 

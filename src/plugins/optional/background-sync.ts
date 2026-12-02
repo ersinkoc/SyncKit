@@ -211,7 +211,9 @@ export class BackgroundSyncPlugin implements Plugin {
    * @private
    */
   private isSupported(): boolean {
-    return hasServiceWorker() && hasGlobal('SyncManager') && this.options.swRegistration !== undefined
+    return (
+      hasServiceWorker() && hasGlobal('SyncManager') && this.options.swRegistration !== undefined
+    )
   }
 
   /**

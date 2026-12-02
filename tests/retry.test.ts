@@ -4,7 +4,9 @@ import { getErrorStatus } from '../src/plugins/core/retry-engine'
 import type { Operation } from '../src/types'
 import { httpError, makeKit } from './helpers'
 
-const TIMERS = { toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] as const }
+const TIMERS = {
+  toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] as const,
+}
 
 const kits: Array<{ destroy(): Promise<void> }> = []
 beforeEach(() => {
@@ -67,7 +69,11 @@ describe('retry engine', () => {
   it('configure({ retry }) after init() changes the retry engine and keeps the other retry options', async () => {
     const { kit, calls } = await setup(failing([new Error('down')]), { maxAttempts: 5 })
     kit.configure({ retry: { maxAttempts: 2 } })
-    expect(kit.getOptions().retry).toMatchObject({ maxAttempts: 2, baseDelay: 100, maxDelay: 10_000 })
+    expect(kit.getOptions().retry).toMatchObject({
+      maxAttempts: 2,
+      baseDelay: 100,
+      maxDelay: 10_000,
+    })
     kit.push({ resource: 'a', method: 'POST', payload: 1 })
     await vi.advanceTimersByTimeAsync(60_000)
     expect(calls).toHaveLength(2)
@@ -206,7 +212,10 @@ describe('retry engine', () => {
     })
     kit.push({ resource: 'a', method: 'POST', payload: 1 })
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(error).toHaveBeenCalledWith(expect.stringMatching(/Error retrying operation/), expect.any(Error))
+    expect(error).toHaveBeenCalledWith(
+      expect.stringMatching(/Error retrying operation/),
+      expect.any(Error)
+    )
   })
 
   it('supports linear, fibonacci, custom backoff and jitter', async () => {
@@ -222,7 +231,11 @@ describe('retry engine', () => {
       await vi.advanceTimersByTimeAsync(10_000)
       expect(delays).toEqual(expected)
     }
-    const { kit } = await setup(failing([new Error('down')]), { jitter: true, jitterFactor: 0.5, maxAttempts: 2 })
+    const { kit } = await setup(failing([new Error('down')]), {
+      jitter: true,
+      jitterFactor: 0.5,
+      maxAttempts: 2,
+    })
     const delays: number[] = []
     kit.on('retry', (e) => delays.push(e.nextRetryAt - e.timestamp))
     kit.push({ resource: 'a', method: 'POST', payload: 1 })

@@ -8,7 +8,12 @@ assert.ok(store.kernel instanceof SyncKitKernel)
 
 ;(async () => {
   await store.ready
-  const kit = createSyncKit({ name: 'cjs2', storage: 'memory', autoSync: false, executor: async () => 'ok' })
+  const kit = createSyncKit({
+    name: 'cjs2',
+    storage: 'memory',
+    autoSync: false,
+    executor: async () => 'ok',
+  })
   await kit.init()
   kit.push({ resource: 'a', method: 'POST', payload: 1 })
   const [result] = await kit.sync()

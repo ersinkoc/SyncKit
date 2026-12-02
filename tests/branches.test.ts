@@ -23,7 +23,8 @@ type Handler = (event: KernelEvent) => void
 /** Minimal kernel for adapters: no plugins unless a queue API is given. */
 function stubKernel(queueApi?: object): any {
   return {
-    getPlugin: (name: string) => (name === 'queue-manager' && queueApi ? { api: queueApi } : undefined),
+    getPlugin: (name: string) =>
+      name === 'queue-manager' && queueApi ? { api: queueApi } : undefined,
     on: () => () => {},
     isOnline: () => false,
     isPaused: () => false,
@@ -38,7 +39,10 @@ function eventKernel(extra: object = {}) {
     onAny: (h: Handler) => ((handler = h), () => {}),
     ...extra,
   }
-  return { kernel: kernel as any, emit: (event: Record<string, unknown>) => handler!(event as unknown as KernelEvent) }
+  return {
+    kernel: kernel as any,
+    emit: (event: Record<string, unknown>) => handler!(event as unknown as KernelEvent),
+  }
 }
 
 describe('EventBus bookkeeping', () => {
@@ -64,7 +68,11 @@ describe('analytics plugin branches', () => {
     emit({ type: 'push', timestamp: 1, operation })
     emit({ type: 'sync-start', timestamp: 2, operation })
     emit({ type: 'sync-success', timestamp: 3, operation })
-    expect(analytics.api.getMetrics()).toMatchObject({ totalQueued: 1, totalSynced: 1, avgSyncTime: 0 })
+    expect(analytics.api.getMetrics()).toMatchObject({
+      totalQueued: 1,
+      totalSynced: 1,
+      avgSyncTime: 0,
+    })
     expect(analytics.api.getEvents()).toHaveLength(3)
   })
 
@@ -163,7 +171,11 @@ describe('adapters without optional core plugins', () => {
     const kernel = stubKernel()
     expect(get(createStatusStore(kernel))).toMatchObject({ total: 0, isIdle: true })
     expect(get(createQueueStore(kernel)).operations).toEqual([])
-    expect(get(createOnlineStore(kernel))).toEqual({ isOnline: false, networkType: null, effectiveType: null })
+    expect(get(createOnlineStore(kernel))).toEqual({
+      isOnline: false,
+      networkType: null,
+      effectiveType: null,
+    })
   })
 
   it('Vue composables keep their defaults', () => {
@@ -232,7 +244,11 @@ describe('adapters without optional core plugins', () => {
 function fakeScope() {
   const scope = Object.assign(new EventTarget(), {
     skipWaiting: vi.fn(async () => {}),
-    clients: { claim: vi.fn(async () => {}), matchAll: vi.fn(async () => []), get: vi.fn(async () => undefined) },
+    clients: {
+      claim: vi.fn(async () => {}),
+      matchAll: vi.fn(async () => []),
+      get: vi.fn(async () => undefined),
+    },
   })
   vi.stubGlobal('self', scope)
   return scope
@@ -240,14 +256,17 @@ function fakeScope() {
 
 function extendable(type: string, extra: Record<string, unknown>) {
   const waits: Promise<unknown>[] = []
-  const event = Object.assign(new Event(type), extra, { waitUntil: (p: Promise<unknown>) => waits.push(p) })
+  const event = Object.assign(new Event(type), extra, {
+    waitUntil: (p: Promise<unknown>) => waits.push(p),
+  })
   return { event, waits }
 }
 
 async function seedQueue(dbName: string, records: Array<Record<string, unknown>>): Promise<void> {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(dbName, 1)
-    request.onupgradeneeded = () => request.result.createObjectStore('operations', { keyPath: 'id' })
+    request.onupgradeneeded = () =>
+      request.result.createObjectStore('operations', { keyPath: 'id' })
     request.onsuccess = () => resolve(request.result)
     request.onerror = () =>
       // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the IndexedDB error as reported
@@ -277,8 +296,8 @@ async function readQueue(dbName: string): Promise<Array<Record<string, unknown>>
       const request = db.transaction('operations', 'readonly').objectStore('operations').getAll()
       request.onsuccess = () => resolve(request.result as Array<Record<string, unknown>>)
       request.onerror = () =>
-      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the IndexedDB error as reported
-      reject(request.error)
+        // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the IndexedDB error as reported
+        reject(request.error)
     })
   } finally {
     db.close()
@@ -311,7 +330,10 @@ describe('service worker branches', () => {
     const executor = vi.fn(async (ops: unknown[]) =>
       ops.map((op) => ((op as { id: string }).id === 'bare' ? new Error('rejected') : 'ok'))
     )
-    const result = await processSyncQueue(executor, { dbName: 'sw-sparse', deferToOpenClients: false })
+    const result = await processSyncQueue(executor, {
+      dbName: 'sw-sparse',
+      deferToOpenClients: false,
+    })
     expect(executor.mock.calls[0]![0].map((op: any) => op.id)).toEqual([
       'retrying',
       'bare', // ties keep store (id) order

@@ -55,7 +55,10 @@ export const SyncKitKey: InjectionKey<AnySyncKit> = Symbol('SyncKit')
 /**
  * Vue plugin options.
  */
-export interface SyncKitPluginOptions<TPayload = unknown, TResult = unknown> extends SyncKitConfig<TPayload, TResult> {
+export interface SyncKitPluginOptions<TPayload = unknown, TResult = unknown> extends SyncKitConfig<
+  TPayload,
+  TResult
+> {
   /**
    * Auto-initialize the kernel.
    * @default true
@@ -66,7 +69,9 @@ export interface SyncKitPluginOptions<TPayload = unknown, TResult = unknown> ext
 /**
  * Create and install SyncKit Vue plugin.
  */
-export function createSyncKit<TPayload = unknown, TResult = unknown>(options: SyncKitPluginOptions<TPayload, TResult>) {
+export function createSyncKit<TPayload = unknown, TResult = unknown>(
+  options: SyncKitPluginOptions<TPayload, TResult>
+) {
   const { autoInit = true, ...syncKitOptions } = options
   const kernel = createSyncKitCore<TPayload, TResult>(syncKitOptions)
 
@@ -270,15 +275,9 @@ export function useSyncQueue(): {
     }
   }
 
-  const pendingOperations = computed(() =>
-    operations.value.filter((op) => op.status === 'pending')
-  )
-  const syncingOperations = computed(() =>
-    operations.value.filter((op) => op.status === 'syncing')
-  )
-  const failedOperations = computed(() =>
-    operations.value.filter((op) => op.status === 'failed')
-  )
+  const pendingOperations = computed(() => operations.value.filter((op) => op.status === 'pending'))
+  const syncingOperations = computed(() => operations.value.filter((op) => op.status === 'syncing'))
+  const failedOperations = computed(() => operations.value.filter((op) => op.status === 'failed'))
 
   let unsubscribers: Unsubscribe[] = []
 

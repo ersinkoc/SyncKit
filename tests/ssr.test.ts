@@ -5,7 +5,14 @@ import { readFileSync } from 'node:fs'
 describe('server-side rendering safety', () => {
   it('imports every entry point without browser globals', async () => {
     expect(typeof (globalThis as { window?: unknown }).window).toBe('undefined')
-    for (const entry of ['index', 'plugins/index', 'sw/index', 'adapters/react/index', 'adapters/vue/index', 'adapters/svelte/index']) {
+    for (const entry of [
+      'index',
+      'plugins/index',
+      'sw/index',
+      'adapters/react/index',
+      'adapters/vue/index',
+      'adapters/svelte/index',
+    ]) {
       const mod = await import(`../src/${entry}`)
       expect(Object.keys(mod).length).toBeGreaterThan(0)
     }

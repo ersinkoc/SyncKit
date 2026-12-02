@@ -1,5 +1,5 @@
-import reactHooks from 'eslint-plugin-react-hooks';
-import { oxogConfig } from './eslint.base.mjs';
+import reactHooks from 'eslint-plugin-react-hooks'
+import { oxogConfig } from './eslint.base.mjs'
 
 export default [
   // Browser globals: IndexedDB, navigator, window events and the service worker entry.
@@ -20,4 +20,4 @@ export default [
     files: ['src/plugins/**/*.ts'],
     rules: { '@typescript-eslint/require-await': 'off' },
   },
-];
+]

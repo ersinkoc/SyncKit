@@ -156,7 +156,11 @@ describe('lifecycle', () => {
   })
 
   it('throws when the queue manager is missing', async () => {
-    const kernel = new SyncKitKernel({ name: 'k', storage: memoryStorage(), executor: async () => 1 })
+    const kernel = new SyncKitKernel({
+      name: 'k',
+      storage: memoryStorage(),
+      executor: async () => 1,
+    })
     await expect(kernel.init()).rejects.toThrow(/Queue manager/)
   })
 })
@@ -181,7 +185,13 @@ describe('push', () => {
     expect(onSuccess).toHaveBeenCalledWith({ ok: true, id: operationId })
     expect(kit.getQueue()).toEqual([])
     expect(events).toEqual(
-      expect.arrayContaining(['push', 'sync-start', 'sync-success', 'queue-change', 'status-change'])
+      expect.arrayContaining([
+        'push',
+        'sync-start',
+        'sync-success',
+        'queue-change',
+        'status-change',
+      ])
     )
   })
 
@@ -189,7 +199,12 @@ describe('push', () => {
     const { kit, calls } = makeKit({ autoSync: false })
     track(kit)
     await kit.init()
-    const { operationId } = kit.push({ resource: 'a', method: 'POST', payload: 1, metadata: { v: 1 } })
+    const { operationId } = kit.push({
+      resource: 'a',
+      method: 'POST',
+      payload: 1,
+      metadata: { v: 1 },
+    })
     await kit.sync()
     expect(calls[0]!.id).toBe(operationId)
     expect(calls[0]!.metadata).toEqual({ v: 1 })
@@ -242,10 +257,13 @@ describe('push', () => {
       plugins: [
         plugin('upper', {
           hooks: {
-            beforePush: (op) => (op.resource === 'skip' ? undefined : { ...op, resource: op.resource.toUpperCase() }),
+            beforePush: (op) =>
+              op.resource === 'skip' ? undefined : { ...op, resource: op.resource.toUpperCase() },
           },
         }),
-        plugin('guard', { hooks: { beforePush: (op) => (op.resource === 'BLOCKED' ? false : op) } }),
+        plugin('guard', {
+          hooks: { beforePush: (op) => (op.resource === 'BLOCKED' ? false : op) },
+        }),
       ],
     })
     track(kit)
@@ -253,7 +271,9 @@ describe('push', () => {
     const { operationId } = kit.push({ resource: 'posts', method: 'POST', payload: 1 })
     expect(kit.getOperation(operationId)!.resource).toBe('POSTS')
     kit.push({ resource: 'skip', method: 'POST', payload: 1 })
-    expect(() => kit.push({ resource: 'blocked', method: 'POST', payload: 1 })).toThrow(/rejected by plugin 'guard'/)
+    expect(() => kit.push({ resource: 'blocked', method: 'POST', payload: 1 })).toThrow(
+      /rejected by plugin 'guard'/
+    )
 
     await kit.register(plugin('async', { hooks: { beforePush: (async (op: any) => op) as any } }))
     expect(() => kit.push({ resource: 'x', method: 'POST', payload: 1 })).toThrow(/synchronous/)
@@ -264,8 +284,20 @@ describe('push', () => {
     const { kit } = makeKit({
       autoSync: false,
       plugins: [
-        plugin('boom', { hooks: { afterPush: () => { throw new Error('sync boom') } } }),
-        plugin('aboom', { hooks: { afterPush: async () => { throw new Error('async boom') } } }),
+        plugin('boom', {
+          hooks: {
+            afterPush: () => {
+              throw new Error('sync boom')
+            },
+          },
+        }),
+        plugin('aboom', {
+          hooks: {
+            afterPush: async () => {
+              throw new Error('async boom')
+            },
+          },
+        }),
       ],
     })
     track(kit)
@@ -512,14 +544,36 @@ describe('failures', () => {
         if (fail) throw new Error('x')
         return 1
       },
-      plugins: [plugin('bad-after', { hooks: { afterSync: () => { throw new Error('hook') } } })],
+      plugins: [
+        plugin('bad-after', {
+          hooks: {
+            afterSync: () => {
+              throw new Error('hook')
+            },
+          },
+        }),
+      ],
     })
     track(kit)
     await kit.init()
-    kit.push({ resource: 'a', method: 'POST', payload: 1, onSuccess: () => { throw new Error('cb') } })
+    kit.push({
+      resource: 'a',
+      method: 'POST',
+      payload: 1,
+      onSuccess: () => {
+        throw new Error('cb')
+      },
+    })
     expect((await kit.sync())[0]!.success).toBe(true)
     fail = true
-    kit.push({ resource: 'a', method: 'POST', payload: 1, onError: () => { throw new Error('cb2') } })
+    kit.push({
+      resource: 'a',
+      method: 'POST',
+      payload: 1,
+      onError: () => {
+        throw new Error('cb2')
+      },
+    })
     expect((await kit.sync())[0]!.success).toBe(false)
     expect(error).toHaveBeenCalledWith('[synckit] Error in onSuccess callback:', expect.any(Error))
     expect(error).toHaveBeenCalledWith('[synckit] Error in onError callback:', expect.any(Error))
@@ -559,7 +613,11 @@ describe('failures', () => {
   it('beforeExecute transforms only the executor copy', async () => {
     const { kit, calls } = makeKit<{ n: number }>({
       autoSync: false,
-      plugins: [plugin('double', { hooks: { beforeExecute: (op) => ({ ...op, payload: { n: (op.payload as any).n * 2 } }) } })],
+      plugins: [
+        plugin('double', {
+          hooks: { beforeExecute: (op) => ({ ...op, payload: { n: (op.payload as any).n * 2 } }) },
+        }),
+      ],
     })
     track(kit)
     await kit.init()
@@ -699,7 +757,9 @@ describe('status and events', () => {
     track(kit)
     await kit.init()
     const seen: Array<Partial<Record<string, boolean>>> = []
-    kit.on('status-change', (e) => seen.push({ paused: e.status.isPaused, online: e.status.isOnline }))
+    kit.on('status-change', (e) =>
+      seen.push({ paused: e.status.isPaused, online: e.status.isOnline })
+    )
     kit.pause()
     kit.resume()
     kit.setOnline(false)
@@ -762,7 +822,9 @@ describe('status and events', () => {
       throw new Error('async hook failure is reported')
     })
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-    await kit.register(plugin('hooks', { hooks: { onOnline, onOffline, onQueueChange, onStatusChange } }))
+    await kit.register(
+      plugin('hooks', { hooks: { onOnline, onOffline, onQueueChange, onStatusChange } })
+    )
     await expect(kit.register(plugin('hooks'))).rejects.toThrow(/already registered/)
     kit.setOnline(false)
     kit.setOnline(true)
@@ -783,7 +845,9 @@ describe('status and events', () => {
     await expect(kit.register({} as Plugin)).rejects.toThrow(/name/)
     await expect(kit.register({ name: 'x' } as Plugin)).rejects.toThrow(/version/)
     await expect(kit.register({ name: 'x', version: '1' } as Plugin)).rejects.toThrow(/type/)
-    await expect(kit.register({ name: 'x', version: '1', type: 'optional' } as Plugin)).rejects.toThrow(/install/)
+    await expect(
+      kit.register({ name: 'x', version: '1', type: 'optional' } as Plugin)
+    ).rejects.toThrow(/install/)
     await expect(
       kit.register({ name: 'x', version: '1', type: 'optional', install() {} } as unknown as Plugin)
     ).rejects.toThrow(/uninstall/)
@@ -803,7 +867,13 @@ describe('status and events', () => {
   it('reports uninstall errors and keeps going', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { kit } = makeKit()
-    await kit.register(plugin('bad', { uninstall: () => { throw new Error('x') } }))
+    await kit.register(
+      plugin('bad', {
+        uninstall: () => {
+          throw new Error('x')
+        },
+      })
+    )
     await kit.unregister('bad')
     await kit.unregister('bad')
     expect(error).toHaveBeenCalled()

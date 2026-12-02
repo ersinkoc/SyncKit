@@ -105,36 +105,38 @@ self.addEventListener('activate', (event) => {
 /**
  * Generate a service worker file with custom configuration.
  */
-export function generateServiceWorker(options: {
-  /**
-   * Tag prefix for sync events.
-   * @default 'synckit-sync'
-   */
-  tagPrefix?: string
+export function generateServiceWorker(
+  options: {
+    /**
+     * Tag prefix for sync events.
+     * @default 'synckit-sync'
+     */
+    tagPrefix?: string
 
-  /**
-   * API endpoint for syncing operations.
-   * @default '/api/sync'
-   */
-  apiEndpoint?: string
+    /**
+     * API endpoint for syncing operations.
+     * @default '/api/sync'
+     */
+    apiEndpoint?: string
 
-  /**
-   * Enable logging in development.
-   * @default true
-   */
-  enableLogging?: boolean
+    /**
+     * Enable logging in development.
+     * @default true
+     */
+    enableLogging?: boolean
 
-  /**
-   * IndexedDB database holding the queue (`synckit-<name>` for `createSyncKit({ name })`).
-   * @default 'synckit'
-   */
-  dbName?: string
+    /**
+     * IndexedDB database holding the queue (`synckit-<name>` for `createSyncKit({ name })`).
+     * @default 'synckit'
+     */
+    dbName?: string
 
-  /**
-   * Additional custom code to inject.
-   */
-  customCode?: string
-} = {}): string {
+    /**
+     * Additional custom code to inject.
+     */
+    customCode?: string
+  } = {}
+): string {
   const {
     tagPrefix = 'synckit-sync',
     apiEndpoint = '/api/sync',

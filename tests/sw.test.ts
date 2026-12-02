@@ -53,11 +53,21 @@ afterEach(async () => {
 })
 
 async function queueInIndexedDB(name: string, payloads: number[]) {
-  const kit = createSyncKit<number>({ name, storage: 'indexeddb', autoSync: false, executor: async () => 1 })
+  const kit = createSyncKit<number>({
+    name,
+    storage: 'indexeddb',
+    autoSync: false,
+    executor: async () => 1,
+  })
   kits.push(kit)
   await kit.init()
   payloads.forEach((payload, i) =>
-    kit.push({ resource: 'a', method: 'POST', payload, priority: i === payloads.length - 1 ? 'high' : 'normal' })
+    kit.push({
+      resource: 'a',
+      method: 'POST',
+      payload,
+      priority: i === payloads.length - 1 ? 'high' : 'normal',
+    })
   )
   await flush(30)
   await kit.destroy()
@@ -144,16 +154,26 @@ describe('processSyncQueue', () => {
     const executor = vi.fn(async (ops: unknown[]) =>
       ops.map((op) => ((op as { payload: number }).payload === 1 ? new Error('rejected') : 'ok'))
     )
-    const result = await processSyncQueue(executor, { dbName: 'synckit-sw-app', deferToOpenClients: false })
+    const result = await processSyncQueue(executor, {
+      dbName: 'synckit-sw-app',
+      deferToOpenClients: false,
+    })
     expect(executor.mock.calls[0]![0].map((op: any) => op.payload)).toEqual([3, 1, 2])
     expect(result.synced).toHaveLength(2)
     expect(result.failed).toHaveLength(1)
 
     // the page sees only the failed operation, scheduled for retry
-    const kit = createSyncKit<number>({ name: 'sw-app', storage: 'indexeddb', autoSync: false, executor: async () => 1 })
+    const kit = createSyncKit<number>({
+      name: 'sw-app',
+      storage: 'indexeddb',
+      autoSync: false,
+      executor: async () => 1,
+    })
     kits.push(kit)
     await kit.init()
-    expect(kit.getQueue().map((op) => [op.payload, op.status, op.attempts])).toEqual([[1, 'failed', 1]])
+    expect(kit.getQueue().map((op) => [op.payload, op.status, op.attempts])).toEqual([
+      [1, 'failed', 1],
+    ])
   })
 
   it('defers to open pages to avoid duplicate submissions', async () => {
@@ -168,7 +188,9 @@ describe('processSyncQueue', () => {
 
   it('handles an empty queue and validates executor results', async () => {
     fakeScope()
-    expect(await processSyncQueue(async () => [], { deferToOpenClients: false })).toMatchObject({ synced: [] })
+    expect(await processSyncQueue(async () => [], { deferToOpenClients: false })).toMatchObject({
+      synced: [],
+    })
     await queueInIndexedDB('sw-bad', [1])
     await expect(
       processSyncQueue(async () => [], { dbName: 'synckit-sw-bad', deferToOpenClients: false })
@@ -180,13 +202,18 @@ describe('processSyncQueue', () => {
     const scope = fakeScope([])
     vi.spyOn(console, 'error').mockImplementation(() => {})
     await queueInIndexedDB('sw-h', [1])
-    const ok = createDefaultSyncHandler(async (ops) => ops.map(() => 'ok'), { dbName: 'synckit-sw-h' })
+    const ok = createDefaultSyncHandler(async (ops) => ops.map(() => 'ok'), {
+      dbName: 'synckit-sw-h',
+    })
     await ok({ lastChance: false } as any)
 
     scope.clients.matchAll.mockImplementation(async () => [client])
-    const failing = createDefaultSyncHandler(async () => {
-      throw new Error('server down')
-    }, { dbName: 'synckit-sw-h', deferToOpenClients: false })
+    const failing = createDefaultSyncHandler(
+      async () => {
+        throw new Error('server down')
+      },
+      { dbName: 'synckit-sw-h', deferToOpenClients: false }
+    )
     await queueInIndexedDB('sw-h', [2])
     await expect(failing({ lastChance: false } as any)).rejects.toThrow('server down')
     await expect(failing({ lastChance: true } as any)).resolves.toBeUndefined()
@@ -195,7 +222,7 @@ describe('processSyncQueue', () => {
 })
 
 describe('processSyncQueue retry limits and database version', () => {
-  const request = <T,>(r: IDBRequest<T>) =>
+  const request = <T>(r: IDBRequest<T>) =>
     new Promise<T>((resolve, reject) => {
       r.onsuccess = () => resolve(r.result)
       r.onerror = () => reject(new Error(String(r.error)))
@@ -215,32 +242,63 @@ describe('processSyncQueue retry limits and database version', () => {
     db.close()
     return all
   }
-  const op = (id: string, extra: object = {}) => ({ id, payload: id, priority: 'normal', status: 'pending', seq: 1, attempts: 0, nextRetryAt: null, ...extra })
+  const op = (id: string, extra: object = {}) => ({
+    id,
+    payload: id,
+    priority: 'normal',
+    status: 'pending',
+    seq: 1,
+    attempts: 0,
+    nextRetryAt: null,
+    ...extra,
+  })
   const failAll = (error: Error) => async (ops: unknown[]) => ops.map(() => error)
 
   it('stops retrying after maxAttempts and for non-retryable errors, like the page', async () => {
     fakeScope()
     await seed('limit', 1, [op('x', { attempts: 3, status: 'failed', nextRetryAt: 1 }), op('y')])
-    await processSyncQueue(failAll(new Error('down')), { dbName: 'limit', deferToOpenClients: false, maxAttempts: 4 })
-    expect((await stored('limit')).map((o: any) => [o.id, o.attempts, o.nextRetryAt === null])).toEqual([
+    await processSyncQueue(failAll(new Error('down')), {
+      dbName: 'limit',
+      deferToOpenClients: false,
+      maxAttempts: 4,
+    })
+    expect(
+      (await stored('limit')).map((o: any) => [o.id, o.attempts, o.nextRetryAt === null])
+    ).toEqual([
       ['x', 4, true],
       ['y', 1, false],
     ])
-    const next = await processSyncQueue(failAll(new Error('down')), { dbName: 'limit', deferToOpenClients: false, maxAttempts: 4 })
+    const next = await processSyncQueue(failAll(new Error('down')), {
+      dbName: 'limit',
+      deferToOpenClients: false,
+      maxAttempts: 4,
+    })
     expect(next.failed).toEqual(['y'])
 
     await seed('client-error', 1, [op('z')])
-    await processSyncQueue(failAll(Object.assign(new Error('gone'), { status: 404 })), { dbName: 'client-error', deferToOpenClients: false })
-    expect((await stored('client-error'))[0]).toMatchObject({ status: 'failed', attempts: 1, nextRetryAt: null })
+    await processSyncQueue(failAll(Object.assign(new Error('gone'), { status: 404 })), {
+      dbName: 'client-error',
+      deferToOpenClients: false,
+    })
+    expect((await stored('client-error'))[0]).toMatchObject({
+      status: 'failed',
+      attempts: 1,
+      nextRetryAt: null,
+    })
   })
 
   it('opens the database at its current version or the configured one', async () => {
     fakeScope()
     const ok = async (ops: unknown[]) => ops.map(() => 'ok')
     await seed('v3', 3, [op('a')])
-    expect((await processSyncQueue(ok, { dbName: 'v3', deferToOpenClients: false })).synced).toEqual(['a'])
+    expect(
+      (await processSyncQueue(ok, { dbName: 'v3', deferToOpenClients: false })).synced
+    ).toEqual(['a'])
     await seed('v3-explicit', 3, [op('b')])
-    expect((await processSyncQueue(ok, { dbName: 'v3-explicit', deferToOpenClients: false, version: 3 })).synced).toEqual(['b'])
+    expect(
+      (await processSyncQueue(ok, { dbName: 'v3-explicit', deferToOpenClients: false, version: 3 }))
+        .synced
+    ).toEqual(['b'])
   })
 })
 
@@ -299,7 +357,14 @@ describe('service worker registration (page side)', () => {
     const onRegistered = vi.fn()
     const onUpdateFound = vi.fn()
     const onUpdated = vi.fn()
-    expect(await registerServiceWorker({ onRegistered, onUpdateFound, onUpdated, autoUpdateInterval: 1000 })).toBe(registration)
+    expect(
+      await registerServiceWorker({
+        onRegistered,
+        onUpdateFound,
+        onUpdated,
+        autoUpdateInterval: 1000,
+      })
+    ).toBe(registration)
     registration.dispatchEvent(new Event('updatefound'))
     worker.state = 'activated'
     worker.dispatchEvent(new Event('statechange'))
@@ -316,7 +381,10 @@ describe('service worker registration (page side)', () => {
     expect(await updateServiceWorker()).toBe(registration)
     skipWaiting()
     claimClients()
-    expect(controller.postMessage.mock.calls).toEqual([[{ type: 'SKIP_WAITING' }], [{ type: 'CLAIM_CLIENTS' }]])
+    expect(controller.postMessage.mock.calls).toEqual([
+      [{ type: 'SKIP_WAITING' }],
+      [{ type: 'CLAIM_CLIENTS' }],
+    ])
   })
 
   it('reports registration and lookup failures', async () => {

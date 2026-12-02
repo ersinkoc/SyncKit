@@ -59,7 +59,8 @@ describe('batching plugin', () => {
       plugins: [
         batchingPlugin({
           groupByResource: false,
-          batchExecutor: async (ops) => ops.map((o) => (o.payload === 2 ? new Error('bad item') : 'ok')),
+          batchExecutor: async (ops) =>
+            ops.map((o) => (o.payload === 2 ? new Error('bad item') : 'ok')),
         }),
       ],
     })
@@ -102,7 +103,10 @@ describe('batching plugin', () => {
     })
     kit.push({ resource: 'a', method: 'POST', payload: 1 })
     kit.push({ resource: 'a', method: 'POST', payload: 2 })
-    expect((await kit.sync()).map((r) => r.error?.message)).toEqual(['batch endpoint down', 'batch endpoint down'])
+    expect((await kit.sync()).map((r) => r.error?.message)).toEqual([
+      'batch endpoint down',
+      'batch endpoint down',
+    ])
     mode = 'short'
     for (const op of kit.getQueue()) kit.requeue(op.id)
     const results = await kit.sync()
@@ -122,7 +126,12 @@ describe('batching plugin', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const batches: number[] = []
     const { kit } = await started({
-      plugins: [batchingPlugin({ batchWindow: 500, batchExecutor: async (ops) => (batches.push(ops.length), ops.map(() => 'ok')) })],
+      plugins: [
+        batchingPlugin({
+          batchWindow: 500,
+          batchExecutor: async (ops) => (batches.push(ops.length), ops.map(() => 'ok')),
+        }),
+      ],
     })
     kit.push({ resource: 'a', method: 'POST', payload: 1 })
     await vi.advanceTimersByTimeAsync(200)
@@ -145,7 +154,11 @@ describe('batching plugin', () => {
   it('validates options and degrades when uninstalled', async () => {
     expect(() => batchingPlugin({ maxBatchSize: 0 })).toThrow(RangeError)
     const plugin = batchingPlugin()
-    plugin.install({ getStatus: () => { throw new Error('not initialized') } } as any)
+    plugin.install({
+      getStatus: () => {
+        throw new Error('not initialized')
+      },
+    } as any)
     expect(plugin.api.getPendingBatchCount()).toBe(0)
     await plugin.uninstall()
     await plugin.api.flush()
@@ -157,7 +170,18 @@ describe('batching plugin', () => {
     const { kit, calls } = await started({
       autoSync: false,
       plugins: [
-        { name: 'bad-group', version: '1', type: 'optional', install() {}, uninstall() {}, hooks: { groupForSync: () => { throw new Error('x') } } },
+        {
+          name: 'bad-group',
+          version: '1',
+          type: 'optional',
+          install() {},
+          uninstall() {},
+          hooks: {
+            groupForSync: () => {
+              throw new Error('x')
+            },
+          },
+        },
       ],
     })
     kit.push({ resource: 'a', method: 'POST', payload: 1 })
@@ -171,7 +195,14 @@ describe('batching plugin', () => {
       autoSync: false,
       plugins: [
         batchingPlugin({ batchExecutor: async (ops) => ops.map(() => 'ok') }),
-        { name: 'veto', version: '1', type: 'optional', install() {}, uninstall() {}, hooks: { beforeSync: (op: Operation) => op.payload !== 1 } },
+        {
+          name: 'veto',
+          version: '1',
+          type: 'optional',
+          install() {},
+          uninstall() {},
+          hooks: { beforeSync: (op: Operation) => op.payload !== 1 },
+        },
       ],
     })
     kit.push({ resource: 'a', method: 'POST', payload: 1 })
@@ -189,7 +220,11 @@ describe('encryption plugin', () => {
   it('encrypts payloads at rest and decrypts them on load (1.0.0 stored plaintext)', async () => {
     const storage = memoryStorage()
     const make = () =>
-      started({ autoSync: false, storage, plugins: [encryptionPlugin({ key: 'passphrase', salt: 'app-salt' })] })
+      started({
+        autoSync: false,
+        storage,
+        plugins: [encryptionPlugin({ key: 'passphrase', salt: 'app-salt' })],
+      })
     const { kit } = await make()
     kit.push({ resource: 'cards', method: 'POST', payload: { card: '4111-1111' } })
     await flush(20)
@@ -208,18 +243,29 @@ describe('encryption plugin', () => {
 
   it('a wrong key makes init fail instead of losing data', async () => {
     const storage = memoryStorage()
-    const { kit } = await started({ autoSync: false, storage, plugins: [encryptionPlugin({ key: 'right', salt: 's' })] })
+    const { kit } = await started({
+      autoSync: false,
+      storage,
+      plugins: [encryptionPlugin({ key: 'right', salt: 's' })],
+    })
     kit.push({ resource: 'a', method: 'POST', payload: { secret: 1 } })
     await flush(20)
     await kit.destroy()
-    const { kit: wrong } = makeKit({ autoSync: false, storage, plugins: [encryptionPlugin({ key: 'wrong', salt: 's' })] })
+    const { kit: wrong } = makeKit({
+      autoSync: false,
+      storage,
+      plugins: [encryptionPlugin({ key: 'wrong', salt: 's' })],
+    })
     kits.push(wrong)
     await expect(wrong.init()).rejects.toThrow(/Could not decrypt/)
     expect(JSON.stringify(await storage.getAll())).toContain('__encrypted')
   })
 
   it('encryptNetwork encrypts only the executor copy', async () => {
-    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+    const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
+      'encrypt',
+      'decrypt',
+    ])
     const plugin = encryptionPlugin({ key, encryptStorage: false, encryptNetwork: true })
     const storage = memoryStorage()
     const { kit, calls } = await started({ autoSync: false, storage, plugins: [plugin] })
@@ -238,7 +284,9 @@ describe('encryption plugin', () => {
 
   it('validates configuration', async () => {
     expect(() => encryptionPlugin({} as any)).toThrow(/requires a key/)
-    await expect(encryptionPlugin({ key: 'k' }).install({} as any)).rejects.toThrow(/Salt is required/)
+    await expect(encryptionPlugin({ key: 'k' }).install({} as any)).rejects.toThrow(
+      /Salt is required/
+    )
     const p = encryptionPlugin({ key: 'k', salt: 's' })
     await p.install({} as any)
     await expect(p.api.rotateKey('x')).rejects.toThrow(/Salt is required/)
@@ -246,13 +294,19 @@ describe('encryption plugin', () => {
     await expect(p.api.encrypt(1)).rejects.toThrow(/not initialized/)
     await expect(p.api.decrypt({ iv: '', data: '' })).rejects.toThrow(/not initialized/)
     vi.stubGlobal('crypto', undefined)
-    await expect(encryptionPlugin({ key: 'k', salt: 's' }).install({} as any)).rejects.toThrow(/Web Crypto/)
+    await expect(encryptionPlugin({ key: 'k', salt: 's' }).install({} as any)).rejects.toThrow(
+      /Web Crypto/
+    )
   })
 
   it('leaves already-encrypted payloads alone', async () => {
     const p = encryptionPlugin({ key: 'k', salt: 's', encryptNetwork: true })
     await p.install({} as any)
-    const op = { id: 'x', payload: { __encrypted: true, iv: 'a', data: 'b' }, metadata: {} } as unknown as Operation
+    const op = {
+      id: 'x',
+      payload: { __encrypted: true, iv: 'a', data: 'b' },
+      metadata: {},
+    } as unknown as Operation
     expect(await p.hooks.beforePersist(op)).toBe(op)
     expect(await p.hooks.beforeExecute(op)).toBe(op)
     const plain = { id: 'y', payload: 1, metadata: {} } as unknown as Operation
@@ -266,7 +320,11 @@ describe('compression plugin', () => {
   it('compresses large payloads at rest and restores them on load', async () => {
     const storage = memoryStorage()
     const big = { text: 'x'.repeat(5000) }
-    const { kit } = await started({ autoSync: false, storage, plugins: [compressionPlugin({ threshold: 100 })] })
+    const { kit } = await started({
+      autoSync: false,
+      storage,
+      plugins: [compressionPlugin({ threshold: 100 })],
+    })
     kit.push({ resource: 'a', method: 'POST', payload: big })
     kit.push({ resource: 'a', method: 'POST', payload: { small: true } })
     // Compression is async (CompressionStream); wait for both writes instead of a fixed delay.
@@ -284,12 +342,21 @@ describe('compression plugin', () => {
     expect(stored[1]!.payload).toEqual({ small: true })
     await kit.destroy()
 
-    const { kit: reloaded } = await started({ autoSync: false, storage, plugins: [compressionPlugin({ threshold: 100 })] })
+    const { kit: reloaded } = await started({
+      autoSync: false,
+      storage,
+      plugins: [compressionPlugin({ threshold: 100 })],
+    })
     expect(reloaded.getQueue()[0]!.payload).toEqual(big)
   })
 
   it('compressNetwork compresses the executor copy; api round-trips', async () => {
-    const plugin = compressionPlugin({ algorithm: 'deflate', threshold: 10, compressStorage: false, compressNetwork: true })
+    const plugin = compressionPlugin({
+      algorithm: 'deflate',
+      threshold: 10,
+      compressStorage: false,
+      compressNetwork: true,
+    })
     const { kit, calls } = await started({ autoSync: false, plugins: [plugin] })
     kit.push({ resource: 'a', method: 'POST', payload: { text: 'hello hello hello' } })
     await kit.sync()
@@ -318,7 +385,9 @@ describe('compression plugin', () => {
 
 describe('analytics plugin', () => {
   it('tracks queue, sync, retry, conflict and network metrics', async () => {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    })
     const onEvent = vi.fn()
     const analytics = analyticsPlugin({ onEvent, maxEvents: 5, aggregationInterval: 1000 })
     let fail = true
@@ -379,7 +448,9 @@ describe('analytics plugin', () => {
     kit.push({ resource: '__proto__', method: 'POST', payload: 1 })
     kit.push({ resource: 'constructor', method: 'POST', payload: 1 })
     const metrics = analytics.api.getMetrics()
-    expect(Object.getOwnPropertyDescriptor(metrics.operationsByResource, '__proto__')?.value).toBe(1)
+    expect(Object.getOwnPropertyDescriptor(metrics.operationsByResource, '__proto__')?.value).toBe(
+      1
+    )
     expect(metrics.operationsByResource.constructor).toBe(1)
     expect(error).toHaveBeenCalled()
     await kit.unregister('analytics')
@@ -457,15 +528,33 @@ describe('sync-ui plugin', () => {
   })
 
   it('supports a custom formatter and quiet options', async () => {
-    const ui = syncUIPlugin({ showSuccess: false, showErrors: false, formatMessage: (e) => `custom ${e.type}` })
-    const { kit } = await started({ autoSync: false, plugins: [ui], retry: { maxAttempts: 1 }, executor: async () => { throw new Error('x') } })
+    const ui = syncUIPlugin({
+      showSuccess: false,
+      showErrors: false,
+      formatMessage: (e) => `custom ${e.type}`,
+    })
+    const { kit } = await started({
+      autoSync: false,
+      plugins: [ui],
+      retry: { maxAttempts: 1 },
+      executor: async () => {
+        throw new Error('x')
+      },
+    })
     kit.push({ resource: 'a', method: 'POST', payload: 1 })
     await kit.sync()
     kit.setOnline(false)
     expect(ui.api.getState().notifications.map((n) => n.message)).toEqual(['You are offline'])
-    const success = syncUIPlugin({ formatMessage: (e) => (e.type === 'sync-success' ? 'yay' : null) })
+    const success = syncUIPlugin({
+      formatMessage: (e) => (e.type === 'sync-success' ? 'yay' : null),
+    })
     let handler: ((e: any) => void) | undefined
-    success.install({ onAny: (h: any) => ((handler = h), () => {}), getStatus: () => { throw new Error('not ready') } } as any)
+    success.install({
+      onAny: (h: any) => ((handler = h), () => {}),
+      getStatus: () => {
+        throw new Error('not ready')
+      },
+    } as any)
     handler!({ type: 'sync-success', timestamp: 1, operation: { resource: 'r' } })
     handler!({ type: 'sync-error', timestamp: 1, operation: { resource: 'r' }, error: undefined })
     handler!({ type: 'conflict', timestamp: 1, operation: { resource: 'r' } })
@@ -518,8 +607,17 @@ describe('background-sync plugin', () => {
   it('registers after a failed attempt that will be retried', async () => {
     fakeServiceWorker()
     const register = vi.fn(async () => {})
-    const plugin = backgroundSyncPlugin({ swRegistration: { sync: { register, getTags: async () => [] } } as any })
-    const { kit } = await started({ autoSync: false, retry: { baseDelay: 60_000 }, plugins: [plugin], executor: async () => { throw new Error('x') } })
+    const plugin = backgroundSyncPlugin({
+      swRegistration: { sync: { register, getTags: async () => [] } } as any,
+    })
+    const { kit } = await started({
+      autoSync: false,
+      retry: { baseDelay: 60_000 },
+      plugins: [plugin],
+      executor: async () => {
+        throw new Error('x')
+      },
+    })
     kit.push({ resource: 'a', method: 'POST', payload: 1 })
     await kit.sync()
     expect(register).toHaveBeenCalledTimes(1)
@@ -532,12 +630,27 @@ describe('background-sync plugin', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const periodic = { register: vi.fn(async () => {}), unregister: vi.fn(async () => {}) }
     let state = 'granted'
-    Object.defineProperty(navigator, 'permissions', { value: { query: async () => ({ state }) }, configurable: true })
+    Object.defineProperty(navigator, 'permissions', {
+      value: { query: async () => ({ state }) },
+      configurable: true,
+    })
     const registration = {
-      sync: { register: async () => { throw new Error('denied') }, getTags: async () => { throw new Error('no') } },
+      sync: {
+        register: async () => {
+          throw new Error('denied')
+        },
+        getTags: async () => {
+          throw new Error('no')
+        },
+      },
       periodicSync: periodic,
     }
-    const plugin = backgroundSyncPlugin({ swRegistration: registration as any, periodicSync: true, periodicInterval: 1000, autoRegister: false })
+    const plugin = backgroundSyncPlugin({
+      swRegistration: registration as any,
+      periodicSync: true,
+      periodicInterval: 1000,
+      autoRegister: false,
+    })
     await plugin.install({} as any)
     expect(periodic.register).toHaveBeenCalledWith('synckit-sync', { minInterval: 1000 })
     await plugin.api.register()
@@ -550,7 +663,14 @@ describe('background-sync plugin', () => {
     expect(warn).toHaveBeenCalledWith('[synckit] Periodic background sync permission not granted')
     periodic.unregister.mockRejectedValueOnce(new Error('x'))
     await plugin.uninstall()
-    Object.defineProperty(navigator, 'permissions', { value: { query: async () => { throw new Error('nope') } }, configurable: true })
+    Object.defineProperty(navigator, 'permissions', {
+      value: {
+        query: async () => {
+          throw new Error('nope')
+        },
+      },
+      configurable: true,
+    })
     await plugin.install({} as any)
     expect(error).toHaveBeenCalled()
     delete (navigator as any).permissions
@@ -572,7 +692,11 @@ describe('background-sync plugin', () => {
   it('supported but registration missing pieces', async () => {
     fakeServiceWorker()
     vi.stubGlobal('PeriodicSyncManager', function PeriodicSyncManager() {})
-    const plugin = backgroundSyncPlugin({ swRegistration: {} as any, periodicSync: true, autoRegister: false })
+    const plugin = backgroundSyncPlugin({
+      swRegistration: {} as any,
+      periodicSync: true,
+      autoRegister: false,
+    })
     await plugin.install({} as any)
     await plugin.api.register()
     expect(await plugin.api.getTags()).toEqual([])

@@ -1,11 +1,4 @@
-import type {
-  Plugin,
-  SyncKit,
-  Operation,
-  SyncResult,
-  RetryOptions,
-  Unsubscribe,
-} from '../../types'
+import type { Plugin, SyncKit, Operation, SyncResult, RetryOptions, Unsubscribe } from '../../types'
 import { calculateBackoff } from '../../utils/backoff'
 
 /**
@@ -205,13 +198,16 @@ export class RetryEnginePlugin implements Plugin {
     this.retryTimes.set(operation.id, retryTime)
     operation.nextRetryAt = retryTime
 
-    const timer = setTimeout(() => {
-      this.retryTimers.delete(operation.id)
-      this.retryTimes.delete(operation.id)
-      void this.fireRetry(operation.id).catch((error) => {
-        console.error(`[synckit] Error retrying operation ${operation.id}:`, error)
-      })
-    }, Math.max(0, delay))
+    const timer = setTimeout(
+      () => {
+        this.retryTimers.delete(operation.id)
+        this.retryTimes.delete(operation.id)
+        void this.fireRetry(operation.id).catch((error) => {
+          console.error(`[synckit] Error retrying operation ${operation.id}:`, error)
+        })
+      },
+      Math.max(0, delay)
+    )
 
     this.retryTimers.set(operation.id, timer)
 

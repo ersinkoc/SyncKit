@@ -17,11 +17,7 @@ import type { BackoffFunction } from '../types'
  * exponentialBackoff(10, 1000, 30000) // 30000 (capped)
  * ```
  */
-export function exponentialBackoff(
-  attempt: number,
-  baseDelay: number,
-  maxDelay: number
-): number {
+export function exponentialBackoff(attempt: number, baseDelay: number, maxDelay: number): number {
   const delay = baseDelay * Math.pow(2, attempt - 1)
   return Math.min(delay, maxDelay)
 }
@@ -65,11 +61,7 @@ export function linearBackoff(attempt: number, baseDelay: number, maxDelay: numb
  * fibonacciBackoff(5, 1000, 30000) // 5000
  * ```
  */
-export function fibonacciBackoff(
-  attempt: number,
-  baseDelay: number,
-  maxDelay: number
-): number {
+export function fibonacciBackoff(attempt: number, baseDelay: number, maxDelay: number): number {
   const fib = fibonacci(attempt)
   const delay = fib * baseDelay
   return Math.min(delay, maxDelay)

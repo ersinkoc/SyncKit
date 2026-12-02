@@ -4,14 +4,7 @@ import type { Plugin, SyncKit, Unsubscribe } from '../../types'
  * Connection type from Network Information API.
  */
 export type ConnectionType =
-  | 'bluetooth'
-  | 'cellular'
-  | 'ethernet'
-  | 'wifi'
-  | 'wimax'
-  | 'other'
-  | 'none'
-  | 'unknown'
+  'bluetooth' | 'cellular' | 'ethernet' | 'wifi' | 'wimax' | 'other' | 'none' | 'unknown'
 
 /**
  * Effective connection type from Network Information API.

@@ -8,7 +8,9 @@ import { SyncKitProvider } from '@oxog/synckit/react'
 import { useSync } from '@oxog/synckit/vue'
 import { readFileSync } from 'node:fs'
 
-const pkg = JSON.parse(readFileSync(new URL('./node_modules/@oxog/synckit/package.json', import.meta.url), 'utf8'))
+const pkg = JSON.parse(
+  readFileSync(new URL('./node_modules/@oxog/synckit/package.json', import.meta.url), 'utf8')
+)
 assert.equal(VERSION, pkg.version)
 
 // Node.js >= 21 exposes navigator without onLine: must still count as online.
@@ -46,7 +48,11 @@ const b = createSyncKit({
   storage,
   autoSync: false,
   executor: async () => 'single',
-  plugins: [batchingPlugin({ batchExecutor: async (ops) => (batches.push(ops.length), ops.map(() => 'ok')) })],
+  plugins: [
+    batchingPlugin({
+      batchExecutor: async (ops) => (batches.push(ops.length), ops.map(() => 'ok')),
+    }),
+  ],
 })
 await b.init()
 await b.sync()
@@ -54,5 +60,6 @@ assert.deepEqual(batches, [2])
 await b.destroy()
 
 assert.match(generateServiceWorker({ dbName: 'synckit-app' }), /createDefaultSyncHandler/)
-for (const fn of [setupSWHandlers, createSyncStore, SyncKitProvider, useSync]) assert.equal(typeof fn, 'function')
+for (const fn of [setupSWHandlers, createSyncStore, SyncKitProvider, useSync])
+  assert.equal(typeof fn, 'function')
 console.log('ESM smoke ok')

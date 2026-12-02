@@ -115,7 +115,9 @@ export class CompressionPlugin implements Plugin {
 
   install(_kernel: SyncKit): void {
     if (typeof CompressionStream === 'undefined') {
-      console.warn('[synckit] CompressionStream API not available. Payloads will not be compressed.')
+      console.warn(
+        '[synckit] CompressionStream API not available. Payloads will not be compressed.'
+      )
     }
 
     // Expose API
@@ -215,7 +217,10 @@ export class CompressionPlugin implements Plugin {
     const stream = streamOf(new Uint8Array(compressed))
     const bytes = await readAll(
       stream.pipeThrough(
-        new DecompressionStream(algorithm) as unknown as ReadableWritablePair<Uint8Array, Uint8Array>
+        new DecompressionStream(algorithm) as unknown as ReadableWritablePair<
+          Uint8Array,
+          Uint8Array
+        >
       )
     )
     return JSON.parse(new TextDecoder().decode(bytes))

@@ -104,9 +104,9 @@
     "test:package": "node scripts/check-package.mjs",
     "lint": "eslint src tests --max-warnings=0",
     "lint:fix": "eslint src tests --fix",
-    "format": "prettier --write \"src/**/*.{ts,tsx,json,md}\"",
-    "format:check": "prettier --check \"src/**/*.{ts,tsx,json,md}\"",
-    "check": "npm run lint && npm run typecheck && npm run test:coverage",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "check": "npm run format:check && npm run lint && npm run typecheck && npm run test:coverage",
     "prepublishOnly": "npm run check && npm run build && npm run test:package",
     "clean": "node -e \"for (const d of ['dist', 'coverage']) require('node:fs').rmSync(d, { recursive: true, force: true })\""
   },

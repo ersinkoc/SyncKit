@@ -210,9 +210,7 @@ export interface RetryOptions {
 /**
  * Executor function that performs the actual sync operation.
  */
-export type Executor<TPayload, TResult> = (
-  operation: Operation<TPayload>
-) => Promise<TResult>
+export type Executor<TPayload, TResult> = (operation: Operation<TPayload>) => Promise<TResult>
 
 /**
  * Storage adapter interface for queue persistence.
@@ -442,9 +440,7 @@ export type KernelEvent =
 /**
  * Event handler function.
  */
-export type EventHandler<E extends EventType> = (
-  event: Extract<KernelEvent, { type: E }>
-) => void
+export type EventHandler<E extends EventType> = (event: Extract<KernelEvent, { type: E }>) => void
 
 /**
  * Unsubscribe function returned by event listeners.
@@ -784,7 +780,4 @@ export interface SyncKit<TPayload = unknown, TResult = unknown> {
 /**
  * SyncKit configuration (alias for KernelOptions).
  */
-export type SyncKitConfig<TPayload = unknown, TResult = unknown> = KernelOptions<
-  TPayload,
-  TResult
->
+export type SyncKitConfig<TPayload = unknown, TResult = unknown> = KernelOptions<TPayload, TResult>

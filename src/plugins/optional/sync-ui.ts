@@ -250,8 +250,7 @@ export class SyncUIPlugin implements Plugin {
 
       case 'conflict': {
         const message =
-          this.options.formatMessage?.(event) ||
-          `Conflict detected for ${event.operation.resource}`
+          this.options.formatMessage?.(event) || `Conflict detected for ${event.operation.resource}`
         this.addNotification({
           type: 'warning',
           message,

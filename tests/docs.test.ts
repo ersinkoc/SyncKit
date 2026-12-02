@@ -39,13 +39,16 @@ afterEach(async () => {
 })
 
 describe('documentation', () => {
-  it.each(['README.md', 'LLMS.md'])('%s never calls rollback() from onError (onError runs for every attempt)', (file) => {
-    const handlers = onErrorHandlers(read(file))
-    expect(handlers.length).toBeGreaterThan(0)
-    for (const handler of handlers) {
-      expect(handler).not.toMatch(/rollback\s*\(/)
+  it.each(['README.md', 'LLMS.md'])(
+    '%s never calls rollback() from onError (onError runs for every attempt)',
+    (file) => {
+      const handlers = onErrorHandlers(read(file))
+      expect(handlers.length).toBeGreaterThan(0)
+      for (const handler of handlers) {
+        expect(handler).not.toMatch(/rollback\s*\(/)
+      }
     }
-  })
+  )
 
   it('README rollback pattern keeps retrying and rolls back only after the final attempt', async () => {
     const run = async (failures: number) => {
