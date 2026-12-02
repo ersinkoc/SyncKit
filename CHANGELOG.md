@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-02
+
 ### Documentation
 
 - README Vue and Svelte examples (and the React/Vue/Svelte examples in LLMS.md) passed the DOM event to `handleSubmit(data)`, so the submit or click event was queued as the payload. They now read the form (or pass the data explicitly).
@@ -166,7 +168,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Zero runtime dependencies
 - Peer dependencies: React >= 17, Vue >= 3, Svelte >= 3 (all optional)
 
-[Unreleased]: https://github.com/ersinkoc/SyncKit/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/ersinkoc/SyncKit/compare/v1.3.1...HEAD
+[1.3.1]: https://github.com/ersinkoc/SyncKit/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/ersinkoc/SyncKit/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/ersinkoc/SyncKit/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/ersinkoc/SyncKit/compare/v1.1.2...v1.2.0
