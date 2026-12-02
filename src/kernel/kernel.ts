@@ -210,13 +210,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     )
 
     // Start sync interval if configured
-    if (this.options.syncInterval && this.options.syncInterval > 0) {
-      this.syncIntervalTimer = setInterval(() => {
-        if (this.online && !this.paused) {
-          this.requestSync()
-        }
-      }, this.options.syncInterval)
-    }
+    this.startSyncInterval()
 
     this.initialized = true
 
@@ -743,7 +737,11 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
   // ===== Configuration =====
 
   configure(options: Partial<KernelOptions<TPayload, TResult>>): void {
+    const previousInterval = this.options.syncInterval
     this.options = this.mergeOptions({ ...this.options, ...options })
+    if (this.initialized && this.options.syncInterval !== previousInterval) {
+      this.startSyncInterval()
+    }
   }
 
   getOptions(): KernelOptions<TPayload, TResult> {
@@ -761,6 +759,25 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
     void this.sync().catch((error) => {
       console.error('[synckit] Sync failed:', error)
     })
+  }
+
+  /**
+   * (Re)start the periodic sync timer for the current `syncInterval` (none if <= 0).
+   * @private
+   */
+  private startSyncInterval(): void {
+    if (this.syncIntervalTimer) {
+      clearInterval(this.syncIntervalTimer)
+      this.syncIntervalTimer = null
+    }
+    const interval = this.options.syncInterval
+    if (interval && interval > 0) {
+      this.syncIntervalTimer = setInterval(() => {
+        if (this.online && !this.paused) {
+          this.requestSync()
+        }
+      }, interval)
+    }
   }
 
   /**
@@ -1074,12 +1091,16 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
       return syncResult
     }
 
-    // Remove from queue
-    this.getQueueManager().remove(op.id)
-    void this.persistQueue()
-
-    const callbacks = this.callbacks.get(op.id)
-    this.callbacks.delete(op.id)
+    // Remove from queue. If the operation was removed while in flight, its id (and
+    // callbacks) may now belong to a new operation pushed with the same id: leave it.
+    const stillQueued = this.getQueueManager().getById(op.id) === op
+    let callbacks: Callbacks | undefined
+    if (stillQueued) {
+      this.getQueueManager().remove(op.id)
+      void this.persistQueue()
+      callbacks = this.callbacks.get(op.id)
+      this.callbacks.delete(op.id)
+    }
     if (callbacks?.onSuccess) {
       try {
         callbacks.onSuccess(result)
@@ -1135,7 +1156,7 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
       op.status = 'failed'
     }
 
-    const callbacks = this.callbacks.get(op.id)
+    const callbacks = stillQueued ? this.callbacks.get(op.id) : undefined
     if (callbacks?.onError) {
       try {
         callbacks.onError(error)

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An operation removed (e.g. `rollback()`) while its request was in flight, then pushed again with the same explicit `id`, was lost: when the old request finished, the kernel removed the new operation from the queue without sending it and called the new operation's `onSuccess` (or `onError`) with the old request's result. A late outcome now only affects the operation that was actually sent; the new one is synced normally.
+- `configure({ syncInterval })` after `init()` had no effect: the periodic sync kept the interval from initialization (it could not be started, changed or stopped at runtime, as documented). The interval timer is now restarted when `syncInterval` changes.
+
 ## [1.2.0] - 2026-12-02
 
 ### Added

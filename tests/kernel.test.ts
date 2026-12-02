@@ -421,6 +421,29 @@ describe('sync ordering and concurrency', () => {
     await waitFor(() => calls.length === 1)
   })
 
+  it('configure({ syncInterval }) after init() starts, changes and stops the interval', async () => {
+    vi.useFakeTimers()
+    try {
+      const { kit } = makeKit({ autoSync: false })
+      await kit.init()
+      const sync = vi.spyOn(kit, 'sync')
+      kit.configure({ syncInterval: 100 })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(sync).toHaveBeenCalledTimes(10)
+      sync.mockClear()
+      kit.configure({ syncInterval: 250 })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(sync).toHaveBeenCalledTimes(4)
+      sync.mockClear()
+      kit.configure({ syncInterval: 0 })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(sync).not.toHaveBeenCalled()
+      await kit.destroy()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('reports sync failures from background syncs instead of rejecting', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { kit } = makeKit()
@@ -597,6 +620,39 @@ describe('failures', () => {
     rollback()
     gate.resolve('late')
     expect((await run)[0]!.success).toBe(true)
+  })
+
+  it('a late outcome for a removed operation leaves a re-pushed operation with the same id alone', async () => {
+    for (const late of ['resolve', 'reject'] as const) {
+      const gate = deferred<string>()
+      const started = deferred()
+      const { kit, calls } = makeKit<number, string>({
+        autoSync: false,
+        executor: async (op) => {
+          if (op.payload === 1) {
+            started.resolve(undefined)
+            return gate.promise
+          }
+          return `result-for-${op.payload}`
+        },
+      })
+      track(kit)
+      await kit.init()
+      const first = kit.push({ id: 'x', resource: 'a', method: 'PUT', payload: 1 })
+      const run = kit.sync()
+      await started.promise
+      first.rollback()
+      const onSuccess = vi.fn()
+      const onError = vi.fn()
+      kit.push({ id: 'x', resource: 'a', method: 'PUT', payload: 2, onSuccess, onError })
+      if (late === 'resolve') gate.resolve('late')
+      else gate.reject(new Error('late failure'))
+      await run
+      expect(calls.map((op) => op.payload)).toEqual([1, 2])
+      expect(onSuccess).toHaveBeenCalledExactlyOnceWith('result-for-2')
+      expect(onError).not.toHaveBeenCalled()
+      expect(kit.getQueue()).toHaveLength(0)
+    }
   })
 
   it('in-flight completions after destroy() are ignored', async () => {
