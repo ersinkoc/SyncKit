@@ -20,6 +20,8 @@ export interface RetryEngineAPI {
   getRetryAttempt(operationId: string): number
   /** Whether a failed operation would be retried automatically. */
   shouldRetry(operation: Operation, error: Error): boolean
+  /** Change retry options at runtime (merged into the current ones). */
+  setOptions(options: Partial<RetryOptions>): void
 }
 
 /**
@@ -45,6 +47,27 @@ export function getErrorStatus(error: unknown): number | undefined {
 
 /** Client errors that are not worth retrying when only a message is available. */
 const NON_RETRYABLE_MESSAGE = /\b(400|401|403|404|422)\b/
+
+/**
+ * Whether a failed attempt is worth retrying (ignoring the attempt count): `retryOn`
+ * if given, else 5xx, 408 and 429 are retried and other 4xx are not.
+ */
+export function isRetryableError(error: Error, retryOn?: (error: Error) => boolean): boolean {
+  if (retryOn) {
+    return retryOn(error)
+  }
+
+  // Prefer a structured HTTP status: retry 5xx, 408 and 429; not other 4xx.
+  const status = getErrorStatus(error)
+  if (status !== undefined) {
+    if (status === 408 || status === 429) return true
+    return !(status >= 400 && status < 500)
+  }
+
+  // Fall back to the message ("HTTP 404"), matching whole numbers only so that
+  // e.g. "timed out after 4000ms" is still retried.
+  return !NON_RETRYABLE_MESSAGE.test(String(error?.message ?? ''))
+}
 
 /**
  * Retry Engine Plugin - automatic retry with backoff strategies.
@@ -91,6 +114,20 @@ export class RetryEnginePlugin implements Plugin {
       getRetryTime: this.getRetryTime.bind(this),
       getRetryAttempt: this.getRetryAttempt.bind(this),
       shouldRetry: this.shouldRetry.bind(this),
+      setOptions: this.setOptions.bind(this),
+    }
+  }
+
+  /**
+   * Merge new retry options (undefined values are ignored). Applies to retries
+   * scheduled from now on.
+   * @private
+   */
+  private setOptions(options: Partial<RetryOptions>): void {
+    for (const [key, value] of Object.entries(options ?? {})) {
+      if (value !== undefined) {
+        ;(this.options as Record<string, unknown>)[key] = value
+      }
     }
   }
 
@@ -138,21 +175,7 @@ export class RetryEnginePlugin implements Plugin {
       return false
     }
 
-    // Custom retry condition
-    if (this.options.retryOn) {
-      return this.options.retryOn(error)
-    }
-
-    // Prefer a structured HTTP status: retry 5xx, 408 and 429; not other 4xx.
-    const status = getErrorStatus(error)
-    if (status !== undefined) {
-      if (status === 408 || status === 429) return true
-      return !(status >= 400 && status < 500)
-    }
-
-    // Fall back to the message ("HTTP 404"), matching whole numbers only so that
-    // e.g. "timed out after 4000ms" is still retried.
-    return !NON_RETRYABLE_MESSAGE.test(String(error?.message ?? ''))
+    return isRetryableError(error, this.options.retryOn)
   }
 
   /**

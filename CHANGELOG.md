@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `configure({ retry })`, `configure({ conflictStrategy })` and `configure({ onConflict })` only changed what `getOptions()` reported: the retry engine and the conflict resolver kept the values from creation. They now apply at runtime (the retry engine gains `api.setOptions()`, the conflict resolver `api.setCustomResolver()`; `onConflict` without a strategy selects `'custom'`, as in `createSyncKit()`). A partial `retry` also no longer resets the other retry options to their defaults.
+- Service worker: `processSyncQueue()` / `createDefaultSyncHandler()` retried a failing operation forever and also retried non-retryable errors (e.g. 404). They now follow the page's retry engine: after `maxAttempts` (new option, default 5) or a non-retryable error (`retryOn` option to override) the operation stays `'failed'` without a scheduled retry. The database is opened at its current version (or the new `version` option) instead of always version 1, which failed with a `VersionError` for `indexedDBStorage({ version })`.
+
 ## [1.2.1] - 2026-12-02
 
 ### Fixed

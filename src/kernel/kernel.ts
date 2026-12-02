@@ -738,9 +738,31 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown>
 
   configure(options: Partial<KernelOptions<TPayload, TResult>>): void {
     const previousInterval = this.options.syncInterval
-    this.options = this.mergeOptions({ ...this.options, ...options })
+    this.options = this.mergeOptions({
+      ...this.options,
+      ...options,
+      // A partial `retry` updates the current retry options instead of resetting the rest
+      retry: { ...this.options.retry, ...options.retry },
+    })
     if (this.initialized && this.options.syncInterval !== previousInterval) {
       this.startSyncInterval()
+    }
+
+    // Forward to the plugins that own these settings
+    if (options.retry) {
+      this.getPluginApi<RetryEngineAPI>('retry-engine')?.setOptions?.(options.retry)
+    }
+    const resolver = this.getPluginApi<ConflictResolverAPI>('conflict-resolver')
+    if (resolver) {
+      if ('onConflict' in options) {
+        resolver.setCustomResolver?.(options.onConflict)
+      }
+      if (options.conflictStrategy) {
+        resolver.setStrategy(options.conflictStrategy)
+      } else if (options.onConflict) {
+        // Like createSyncKit(): a handler given without a strategy selects 'custom'
+        resolver.setStrategy('custom')
+      }
     }
   }
 

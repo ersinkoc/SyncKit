@@ -18,6 +18,9 @@ export interface ConflictResolverAPI {
   resolve(conflict: ConflictData): Promise<ConflictResolution>
   setStrategy(strategy: ConflictStrategy): void
   getStrategy(): ConflictStrategy
+  /** Replace the handler used by the 'custom' strategy. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- handler is generic over payload/result
+  setCustomResolver(handler: ConflictHandler<any, any> | undefined): void
   /**
    * Resolve a conflict that is waiting for a manual decision.
    * @returns true if a pending conflict was resolved
@@ -119,6 +122,9 @@ export class ConflictResolverPlugin implements Plugin {
       resolve: this.resolve.bind(this),
       setStrategy: this.setStrategy.bind(this),
       getStrategy: () => this.strategy,
+      setCustomResolver: (handler) => {
+        this.customResolver = handler
+      },
       resolveConflict: this.resolveConflict.bind(this),
     }
   }

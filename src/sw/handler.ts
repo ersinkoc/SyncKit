@@ -1,3 +1,5 @@
+import { isRetryableError } from '../plugins/core/retry-engine'
+
 /**
  * Service Worker Event Handlers.
  * Provides utilities for handling sync events in service workers.
@@ -256,6 +258,20 @@ export interface DefaultSyncHandlerOptions {
    */
   storeName?: string
   /**
+   * IndexedDB version, as passed to `indexedDBStorage({ version })`. By default the
+   * database is opened at its current version.
+   */
+  version?: number
+  /**
+   * Total attempts per operation, as `retry.maxAttempts` on the page. An operation
+   * that has used them up (or failed with a non-retryable error) stays `'failed'`
+   * without a scheduled retry, exactly as the page's retry engine leaves it.
+   * @default 5
+   */
+  maxAttempts?: number
+  /** Custom retry condition, as `retry.retryOn` on the page. */
+  retryOn?: (error: Error) => boolean
+  /**
    * When a page is open, ask it to sync (it owns the in-memory queue) instead of
    * sending the operations from the service worker. Prevents duplicate submissions.
    * @default true
@@ -335,7 +351,14 @@ export async function processSyncQueue(
   executor: (operations: unknown[]) => Promise<unknown[]>,
   options: DefaultSyncHandlerOptions = {}
 ): Promise<ProcessSyncQueueResult> {
-  const { dbName = 'synckit', storeName = 'operations', deferToOpenClients = true } = options
+  const {
+    dbName = 'synckit',
+    storeName = 'operations',
+    deferToOpenClients = true,
+    version,
+    maxAttempts = 5,
+    retryOn,
+  } = options
 
   if (deferToOpenClients) {
     const clients = await getScope().clients.matchAll({ includeUncontrolled: true, type: 'window' })
@@ -347,7 +370,7 @@ export async function processSyncQueue(
     }
   }
 
-  const db = await openDatabase(dbName, storeName)
+  const db = await openDatabase(dbName, storeName, version)
   try {
     const operations = (await getOperationsFromDB(db, storeName)).filter(
       (op) =>
@@ -375,7 +398,9 @@ export async function processSyncQueue(
     const failed: StoredOperation[] = []
     operations.forEach((op, i) => (results[i] instanceof Error ? failed : synced).push(op))
 
-    await updateOperationsInDB(db, storeName, synced, failed, results, operations)
+    await updateOperationsInDB(db, storeName, synced, failed, results, operations, (op, error) =>
+      (op.attempts ?? 0) + 1 < maxAttempts && isRetryableError(error, retryOn)
+    )
     return {
       deferred: false,
       synced: synced.map((op) => op.id),
@@ -391,9 +416,13 @@ export async function processSyncQueue(
  * Helper: Open IndexedDB database (same schema as the IndexedDB storage plugin).
  * @private
  */
-async function openDatabase(dbName: string, storeName: string): Promise<IDBDatabase> {
+async function openDatabase(
+  dbName: string,
+  storeName: string,
+  version: number | undefined
+): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(dbName, 1)
+    const request = version === undefined ? indexedDB.open(dbName) : indexedDB.open(dbName, version)
 
     request.onerror = () => {
       // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors -- the IndexedDB error as reported (DOMException or null)
@@ -449,7 +478,8 @@ async function updateOperationsInDB(
   synced: StoredOperation[],
   failed: StoredOperation[],
   results: unknown[],
-  operations: StoredOperation[]
+  operations: StoredOperation[],
+  willRetry: (op: StoredOperation, error: Error) => boolean
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(storeName, 'readwrite')
@@ -467,7 +497,8 @@ async function updateOperationsInDB(
         attempts: (op.attempts ?? 0) + 1,
         lastAttempt: now,
         lastError: error.message,
-        nextRetryAt: now,
+        // null: given up (the page shows it as failed and does not retry it either)
+        nextRetryAt: willRetry(op, error) ? now : null,
         updatedAt: now,
       })
     }

@@ -64,6 +64,15 @@ describe('retry engine', () => {
     expect(op).toMatchObject({ status: 'failed', attempts: 3, nextRetryAt: null })
   })
 
+  it('configure({ retry }) after init() changes the retry engine and keeps the other retry options', async () => {
+    const { kit, calls } = await setup(failing([new Error('down')]), { maxAttempts: 5 })
+    kit.configure({ retry: { maxAttempts: 2 } })
+    expect(kit.getOptions().retry).toMatchObject({ maxAttempts: 2, baseDelay: 100, maxDelay: 10_000 })
+    kit.push({ resource: 'a', method: 'POST', payload: 1 })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(calls).toHaveLength(2)
+  })
+
   it("retries an error message containing '4000' (1.0.0 treated it as HTTP 400)", async () => {
     const { calls, kit } = await setup(failing([new Error('Request timed out after 4000ms'), null]))
     kit.push({ resource: 'a', method: 'POST', payload: 1 })

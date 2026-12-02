@@ -194,6 +194,56 @@ describe('processSyncQueue', () => {
   })
 })
 
+describe('processSyncQueue retry limits and database version', () => {
+  const request = <T,>(r: IDBRequest<T>) =>
+    new Promise<T>((resolve, reject) => {
+      r.onsuccess = () => resolve(r.result)
+      r.onerror = () => reject(new Error(String(r.error)))
+    })
+  async function seed(name: string, version: number, ops: object[]) {
+    const open = indexedDB.open(name, version)
+    open.onupgradeneeded = () => open.result.createObjectStore('operations', { keyPath: 'id' })
+    const db = await request(open)
+    const tx = db.transaction('operations', 'readwrite')
+    ops.forEach((op) => tx.objectStore('operations').put(op))
+    await new Promise((resolve) => (tx.oncomplete = resolve))
+    db.close()
+  }
+  async function stored(name: string) {
+    const db = await request(indexedDB.open(name))
+    const all = await request(db.transaction('operations').objectStore('operations').getAll())
+    db.close()
+    return all
+  }
+  const op = (id: string, extra: object = {}) => ({ id, payload: id, priority: 'normal', status: 'pending', seq: 1, attempts: 0, nextRetryAt: null, ...extra })
+  const failAll = (error: Error) => async (ops: unknown[]) => ops.map(() => error)
+
+  it('stops retrying after maxAttempts and for non-retryable errors, like the page', async () => {
+    fakeScope()
+    await seed('limit', 1, [op('x', { attempts: 3, status: 'failed', nextRetryAt: 1 }), op('y')])
+    await processSyncQueue(failAll(new Error('down')), { dbName: 'limit', deferToOpenClients: false, maxAttempts: 4 })
+    expect((await stored('limit')).map((o: any) => [o.id, o.attempts, o.nextRetryAt === null])).toEqual([
+      ['x', 4, true],
+      ['y', 1, false],
+    ])
+    const next = await processSyncQueue(failAll(new Error('down')), { dbName: 'limit', deferToOpenClients: false, maxAttempts: 4 })
+    expect(next.failed).toEqual(['y'])
+
+    await seed('client-error', 1, [op('z')])
+    await processSyncQueue(failAll(Object.assign(new Error('gone'), { status: 404 })), { dbName: 'client-error', deferToOpenClients: false })
+    expect((await stored('client-error'))[0]).toMatchObject({ status: 'failed', attempts: 1, nextRetryAt: null })
+  })
+
+  it('opens the database at its current version or the configured one', async () => {
+    fakeScope()
+    const ok = async (ops: unknown[]) => ops.map(() => 'ok')
+    await seed('v3', 3, [op('a')])
+    expect((await processSyncQueue(ok, { dbName: 'v3', deferToOpenClients: false })).synced).toEqual(['a'])
+    await seed('v3-explicit', 3, [op('b')])
+    expect((await processSyncQueue(ok, { dbName: 'v3-explicit', deferToOpenClients: false, version: 3 })).synced).toEqual(['b'])
+  })
+})
+
 describe('service worker template', () => {
   it('generates a worker with safely embedded values', () => {
     const code = generateServiceWorker({

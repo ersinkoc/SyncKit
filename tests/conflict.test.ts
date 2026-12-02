@@ -52,6 +52,21 @@ describe('conflict resolution', () => {
     expect(kit.getQueue()).toEqual([])
   })
 
+  it('configure({ conflictStrategy | onConflict }) after init() changes the strategy', async () => {
+    const { executor } = conflictingServer({ title: 'server' })
+    const { kit } = await setup({ conflictStrategy: 'server-wins', executor })
+    kit.configure({ conflictStrategy: 'manual' })
+    const { operationId } = kit.push({ resource: 'docs/1', method: 'PUT', payload: { title: 'mine' } })
+    await kit.sync()
+    expect(kit.getOperation(operationId)?.status).toBe('conflict')
+    kit.remove(operationId)
+
+    kit.configure({ onConflict: async () => ({ merged: { title: 'merged' } }) })
+    kit.push({ resource: 'docs/1', method: 'PUT', payload: { title: 'mine' } })
+    const [result] = await kit.sync()
+    expect(result!.conflictResolution).toEqual({ merged: { title: 'merged' } })
+  })
+
   it("'client-wins' re-sends once with metadata.conflict.resolution = 'client'", async () => {
     const { executor, seen } = conflictingServer({ title: 'server' })
     const { kit } = await setup({ conflictStrategy: 'client-wins', executor })
