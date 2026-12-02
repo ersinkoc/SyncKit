@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-02
+
 ### Fixed
 
 - An operation removed (e.g. `rollback()`) while its request was in flight, then pushed again with the same explicit `id`, was lost: when the old request finished, the kernel removed the new operation from the queue without sending it and called the new operation's `onSuccess` (or `onError`) with the old request's result. A late outcome now only affects the operation that was actually sent; the new one is synced normally.
@@ -146,7 +148,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Zero runtime dependencies
 - Peer dependencies: React >= 17, Vue >= 3, Svelte >= 3 (all optional)
 
-[Unreleased]: https://github.com/ersinkoc/SyncKit/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/ersinkoc/SyncKit/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/ersinkoc/SyncKit/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/ersinkoc/SyncKit/compare/v1.1.2...v1.2.0
 [1.1.0]: https://github.com/ersinkoc/SyncKit/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/ersinkoc/SyncKit/releases/tag/v1.0.0
