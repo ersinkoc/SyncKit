@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-02
+
 ### Fixed
 
 - `configure({ retry })`, `configure({ conflictStrategy })` and `configure({ onConflict })` only changed what `getOptions()` reported: the retry engine and the conflict resolver kept the values from creation. They now apply at runtime (the retry engine gains `api.setOptions()`, the conflict resolver `api.setCustomResolver()`; `onConflict` without a strategy selects `'custom'`, as in `createSyncKit()`). A partial `retry` also no longer resets the other retry options to their defaults.
@@ -153,7 +155,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Zero runtime dependencies
 - Peer dependencies: React >= 17, Vue >= 3, Svelte >= 3 (all optional)
 
-[Unreleased]: https://github.com/ersinkoc/SyncKit/compare/v1.2.1...HEAD
+[Unreleased]: https://github.com/ersinkoc/SyncKit/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/ersinkoc/SyncKit/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/ersinkoc/SyncKit/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/ersinkoc/SyncKit/compare/v1.1.2...v1.2.0
 [1.1.0]: https://github.com/ersinkoc/SyncKit/compare/v1.0.0...v1.1.0
