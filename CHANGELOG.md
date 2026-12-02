@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-02
+
 ### Added
 
 - `typesVersions` for TypeScript projects with `moduleResolution: "node"` (node10), which ignores `exports`: `@oxog/synckit/plugins`, `/sw`, `/react`, `/vue` and `/svelte` now resolve to their type declarations there.
@@ -139,6 +141,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Zero runtime dependencies
 - Peer dependencies: React >= 17, Vue >= 3, Svelte >= 3 (all optional)
 
-[Unreleased]: https://github.com/ersinkoc/SyncKit/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/ersinkoc/SyncKit/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/ersinkoc/SyncKit/compare/v1.1.2...v1.2.0
 [1.1.0]: https://github.com/ersinkoc/SyncKit/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/ersinkoc/SyncKit/releases/tag/v1.0.0
