@@ -106,12 +106,13 @@ console.log(`${status.pending} pending, ${status.failed} failed`)
 ### React
 
 ```tsx
+import type { FormEvent } from 'react'
 import { SyncKitProvider, useSync, useSyncStatus } from '@oxog/synckit/react'
 
 function App() {
   return (
-    <SyncKitProvider config={{ name: 'my-app', storage: 'indexeddb', executor: ... }}>
-      <MyApp />
+    <SyncKitProvider config={{ name: 'my-app', storage: 'indexeddb', executor }}>
+      <CreatePost />
     </SyncKitProvider>
   )
 }
@@ -120,20 +121,26 @@ function CreatePost() {
   const { push, isOnline } = useSync()
   const { pending, failed } = useSyncStatus()
 
-  const handleSubmit = (data) => {
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
     push({
       resource: 'posts',
       method: 'POST',
-      payload: data,
+      payload: { title: form.get('title') },
       optimistic: true
     })
   }
 
   return (
     <div>
-      {!isOnline && <Badge>Offline</Badge>}
-      {pending > 0 && <Badge>{pending} pending</Badge>}
-      <form onSubmit={handleSubmit}>...</form>
+      {!isOnline && <span>Offline</span>}
+      {pending > 0 && <span>{pending} pending</span>}
+      {failed > 0 && <span>{failed} failed</span>}
+      <form onSubmit={handleSubmit}>
+        <input name="title" />
+        <button type="submit">Post</button>
+      </form>
     </div>
   )
 }
@@ -156,11 +163,12 @@ import { useSync, useSyncStatus } from '@oxog/synckit/vue'
 const { push, isOnline } = useSync()
 const { pending, failed } = useSyncStatus()
 
-const handleSubmit = (data) => {
+const handleSubmit = (event) => {
+  const form = new FormData(event.currentTarget)
   push({
     resource: 'posts',
     method: 'POST',
-    payload: data
+    payload: { title: form.get('title') }
   })
 }
 </script>
@@ -169,7 +177,11 @@ const handleSubmit = (data) => {
   <div>
     <span v-if="!isOnline">Offline</span>
     <span v-if="pending > 0">{{ pending }} pending</span>
-    <form @submit.prevent="handleSubmit">...</form>
+    <span v-if="failed > 0">{{ failed }} failed</span>
+    <form @submit.prevent="handleSubmit">
+      <input name="title" />
+      <button type="submit">Post</button>
+    </form>
   </div>
 </template>
 ```
@@ -186,11 +198,12 @@ const handleSubmit = (data) => {
   const online = createOnlineStore(sync.kernel)
   onDestroy(() => sync.destroy())
 
-  function handleSubmit(data) {
+  function handleSubmit(event) {
+    const form = new FormData(event.currentTarget)
     sync.push({
       resource: 'posts',
       method: 'POST',
-      payload: data
+      payload: { title: form.get('title') }
     })
   }
 </script>
@@ -203,7 +216,10 @@ const handleSubmit = (data) => {
   <span>{$status.pending} pending</span>
 {/if}
 
-<form on:submit|preventDefault={handleSubmit}>...</form>
+<form on:submit|preventDefault={handleSubmit}>
+  <input name="title" />
+  <button type="submit">Post</button>
+</form>
 ```
 
 ## Core Concepts
@@ -287,6 +303,8 @@ Failed operations are retried automatically with configurable backoff. Errors wi
 
 ```typescript
 createSyncKit({
+  name: 'my-app',
+  executor,
   retry: {
     maxAttempts: 5,
     backoff: 'exponential', // or 'linear', 'fibonacci', or custom function

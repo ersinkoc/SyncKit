@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Documentation
+
+- README Vue and Svelte examples (and the React/Vue/Svelte examples in LLMS.md) passed the DOM event to `handleSubmit(data)`, so the submit or click event was queued as the payload. They now read the form (or pass the data explicitly).
+- README examples are now tested verbatim (`tests/readme/readme-examples.test.tsx`,
+  with a drift guard) against an in-memory `fetch`, fake IndexedDB and a stub
+  service worker registration. The React example is now complete: it did not
+  compile (`executor: ...`, an undeclared `Badge`, an untyped `data`) and its form
+  passed the submit event to `push()` as the payload; it now reads the form, and
+  shows the `failed` count it destructured. The Automatic Retry example passes the
+  required `name` and `executor`.
+
 ## [1.3.0] - 2026-12-02
 
 ### Fixed

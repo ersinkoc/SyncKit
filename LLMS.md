@@ -1044,7 +1044,7 @@ function CreatePost() {
   return (
     <div>
       {!isOnline && <span>Offline</span>}
-      <button onClick={handleSubmit}>Create</button>
+      <button onClick={() => handleSubmit({ title: 'Hello' })}>Create</button>
     </div>
   )
 }
@@ -1181,7 +1181,7 @@ const handleSubmit = (data) => {
   <div>
     <span v-if="!isOnline">Offline</span>
     <span v-if="pending > 0">{{ pending }} pending</span>
-    <button @click="handleSubmit">Create</button>
+    <button @click="handleSubmit({ title: 'Hello' })">Create</button>
   </div>
 </template>
 ```
@@ -1231,7 +1231,7 @@ const onlineStore = createOnlineStore(syncStore.kernel)
   <span>{$statusStore.pending} pending</span>
 {/if}
 
-<button on:click={handleSubmit}>Create</button>
+<button on:click={() => handleSubmit({ title: 'Hello' })}>Create</button>
 ```
 
 ---
