@@ -32,4 +32,5 @@ function Badge({ className, variant, ...props }: BadgeProps) {
   )
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- shares a hook/variants with the component
 export { Badge, badgeVariants }
