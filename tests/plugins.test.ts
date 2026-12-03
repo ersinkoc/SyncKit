@@ -9,7 +9,7 @@ import {
   syncUIPlugin,
 } from '../src/plugins'
 import type { BatchCompleteEvent, Operation } from '../src/types'
-import { flush, httpError, makeKit, waitFor } from './helpers'
+import { httpError, makeKit, waitFor } from './helpers'
 
 const kits: Array<{ destroy(): Promise<void> }> = []
 afterEach(async () => {
@@ -227,7 +227,8 @@ describe('encryption plugin', () => {
       })
     const { kit } = await make()
     kit.push({ resource: 'cards', method: 'POST', payload: { card: '4111-1111' } })
-    await flush(20)
+    // Encrypting and persisting is async (Web Crypto): wait for the write, not a fixed delay
+    await waitFor(async () => (await storage.getAll()).length === 1)
     const stored = await storage.getAll()
     expect(JSON.stringify(stored)).not.toContain('4111')
     expect(stored[0]!.payload).toMatchObject({ __encrypted: true })
@@ -249,7 +250,7 @@ describe('encryption plugin', () => {
       plugins: [encryptionPlugin({ key: 'right', salt: 's' })],
     })
     kit.push({ resource: 'a', method: 'POST', payload: { secret: 1 } })
-    await flush(20)
+    await waitFor(async () => (await storage.getAll()).length === 1)
     await kit.destroy()
     const { kit: wrong } = makeKit({
       autoSync: false,
@@ -270,7 +271,7 @@ describe('encryption plugin', () => {
     const storage = memoryStorage()
     const { kit, calls } = await started({ autoSync: false, storage, plugins: [plugin] })
     kit.push({ resource: 'a', method: 'POST', payload: { n: 1 } })
-    await flush(20)
+    await waitFor(async () => (await storage.getAll()).length === 1)
     expect((await storage.getAll())[0]!.payload).toEqual({ n: 1 })
     await kit.sync()
     const sent = calls[0]!.payload as { iv: string; data: string }

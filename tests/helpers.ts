@@ -5,10 +5,13 @@ import type { Operation, SyncKit, SyncKitConfig } from '../src/types'
 /** Let pending promise callbacks and zero-delay timers run (real timers). */
 export const flush = (ms = 0) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
-/** Wait until a condition holds (real timers). */
-export async function waitFor(condition: () => boolean, timeout = 2000): Promise<void> {
+/** Wait until a (possibly async) condition holds (real timers). */
+export async function waitFor(
+  condition: () => boolean | Promise<boolean>,
+  timeout = 2000
+): Promise<void> {
   const start = Date.now()
-  while (!condition()) {
+  while (!(await condition())) {
     if (Date.now() - start > timeout) throw new Error('waitFor: timed out')
     await flush(2)
   }
