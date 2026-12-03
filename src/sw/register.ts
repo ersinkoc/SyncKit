@@ -12,6 +12,9 @@ function hasServiceWorker(): boolean {
   )
 }
 
+/** Auto-update timer of each registration (stopped on re-registration and unregistration). */
+const updateTimers = new WeakMap<ServiceWorkerRegistration, ReturnType<typeof setInterval>>()
+
 /**
  * Service worker registration options.
  */
@@ -107,6 +110,8 @@ export async function registerServiceWorker(
     })
 
     // Auto-update check (the interval does not keep a Node.js process alive)
+    clearInterval(updateTimers.get(registration))
+    updateTimers.delete(registration)
     if (autoUpdateInterval > 0) {
       const timer = setInterval(() => {
         registration.update().catch((error) => {
@@ -114,6 +119,7 @@ export async function registerServiceWorker(
         })
       }, autoUpdateInterval)
       ;(timer as { unref?: () => void }).unref?.()
+      updateTimers.set(registration, timer)
     }
 
     onRegistered?.(registration)
@@ -136,7 +142,12 @@ export async function unregisterServiceWorker(): Promise<boolean> {
 
   try {
     const registration = await navigator.serviceWorker.ready
-    return await registration.unregister()
+    const unregistered = await registration.unregister()
+    if (unregistered) {
+      clearInterval(updateTimers.get(registration))
+      updateTimers.delete(registration)
+    }
+    return unregistered
   } catch (error) {
     console.error('Service worker unregistration failed:', error)
     return false

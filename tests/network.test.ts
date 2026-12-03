@@ -137,6 +137,53 @@ describe('network monitor', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('uninstall cancels a ping in flight', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    let signal: AbortSignal | undefined
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        (_url: string, init: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            signal = init.signal!
+            signal.addEventListener('abort', () => reject(new Error('aborted')))
+          })
+      )
+    )
+    const events: string[] = []
+    const monitor = networkMonitor({ pingUrl: '/ping', pingInterval: 60000, pingTimeout: 5000 })
+    monitor.install({ emit: (e: { type: string }) => events.push(e.type) } as any)
+    await vi.advanceTimersByTimeAsync(0)
+    const online = monitor.api.isOnline()
+
+    monitor.uninstall()
+
+    expect(vi.getTimerCount()).toBe(0)
+    expect(signal?.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(monitor.api.isOnline()).toBe(online)
+    expect(events).toEqual([])
+  })
+
+  it('ignores a ping that answers after uninstall', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    setNavigatorOnline(false)
+    let answer!: (response: Response) => void
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise<Response>((resolve) => (answer = resolve)))
+    )
+    const events: string[] = []
+    const monitor = networkMonitor({ pingUrl: '/ping', pingInterval: 60000 })
+    monitor.install({ emit: (e: { type: string }) => events.push(e.type) } as any)
+    monitor.uninstall()
+    answer(new Response(null))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(monitor.api.isOnline()).toBe(false)
+    expect(events).toEqual([])
+    setNavigatorOnline(true)
+  })
+
   it('works without window event support', () => {
     vi.stubGlobal('window', undefined)
     const monitor = networkMonitor()

@@ -387,6 +387,35 @@ describe('service worker registration (page side)', () => {
     ])
   })
 
+  it('stops the auto-update timer on unregistration and re-registration', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    let unregistered = false
+    const registration = Object.assign(new EventTarget(), {
+      installing: null,
+      update: vi.fn(async () => {}),
+      unregister: vi.fn(async () => unregistered),
+    })
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { register: vi.fn(async () => registration), ready: Promise.resolve(registration) },
+    })
+
+    await registerServiceWorker({ autoUpdateInterval: 1000 })
+    await registerServiceWorker({ autoUpdateInterval: 1000 })
+    expect(vi.getTimerCount()).toBe(1)
+
+    // A failed unregistration keeps the registration (and its update checks)
+    expect(await unregisterServiceWorker()).toBe(false)
+    expect(vi.getTimerCount()).toBe(1)
+
+    unregistered = true
+    expect(await unregisterServiceWorker()).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(registration.update).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
   it('reports registration and lookup failures', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const failing = Promise.reject(new Error('not ready'))

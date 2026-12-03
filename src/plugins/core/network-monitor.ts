@@ -78,6 +78,8 @@ export class NetworkMonitorPlugin implements Plugin {
   private isOnlineState: boolean = readNavigatorOnline()
   private pingTimer: ReturnType<typeof setInterval> | null = null
   private debounceTimer: TimerHandle | null = null
+  /** Pings in flight, with their timeout timers (cancelled on uninstall). */
+  private pings: Map<AbortController, TimerHandle> = new Map()
   private statusHandlers: Set<(online: boolean) => void> = new Set()
   private options: NetworkMonitorOptions
 
@@ -132,6 +134,13 @@ export class NetworkMonitorPlugin implements Plugin {
       clearTimeout(this.debounceTimer)
       this.debounceTimer = null
     }
+
+    // Cancel pings in flight
+    this.pings.forEach((timeout, controller) => {
+      clearTimeout(timeout)
+      controller.abort()
+    })
+    this.pings.clear()
 
     // Clear handlers
     this.statusHandlers.clear()
@@ -195,6 +204,7 @@ export class NetworkMonitorPlugin implements Plugin {
 
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), this.options.pingTimeout)
+    this.pings.set(controller, timeout)
     try {
       await fetch(this.options.pingUrl, {
         method: 'HEAD',
@@ -202,6 +212,7 @@ export class NetworkMonitorPlugin implements Plugin {
         cache: 'no-cache',
         mode: 'no-cors', // Allow cross-origin ping
       })
+      if (!this.pings.has(controller)) return // uninstalled meanwhile
 
       // If we get here without error, we're online
       if (this.isOnlineState !== true) {
@@ -212,6 +223,7 @@ export class NetworkMonitorPlugin implements Plugin {
         }
       }
     } catch {
+      if (!this.pings.has(controller)) return // uninstalled meanwhile
       // Network error = offline
       if (this.isOnlineState !== false) {
         this.isOnlineState = false
@@ -222,6 +234,7 @@ export class NetworkMonitorPlugin implements Plugin {
       }
     } finally {
       clearTimeout(timeout)
+      this.pings.delete(controller)
     }
   }
 
