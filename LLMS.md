@@ -119,7 +119,7 @@ import { createSyncKit } from '@oxog/synckit'
 
 // Plugins entry - optional plugins
 import {
-  localStorageAdapter,
+  localStoragePlugin,
   batchingPlugin,
   compressionPlugin,
   encryptionPlugin,
@@ -155,7 +155,8 @@ import {
 
 // Service Worker utilities
 import {
-  handleSyncEvent,
+  setupSWHandlers,
+  createDefaultSyncHandler,
   registerServiceWorker
 } from '@oxog/synckit/sw'
 ```
@@ -1350,17 +1351,14 @@ sync.register(analyticsPlugin({
 
 ### LocalStorage Adapter
 
-Alternative storage adapter using localStorage.
+Alternative storage adapter using localStorage (or pass `storage: 'localstorage'`).
 
 ```typescript
-import { localStorageAdapter } from '@oxog/synckit/plugins'
+import { localStoragePlugin } from '@oxog/synckit/plugins'
 
 const sync = createSyncKit({
   name: 'my-app',
-  storage: localStorageAdapter({
-    key: 'synckit-queue',
-    maxSize: 5 * 1024 * 1024  // 5MB limit
-  }),
+  storage: localStoragePlugin({ storageKey: 'synckit-queue' }),
   executor: async (op) => { /* ... */ }
 })
 ```
