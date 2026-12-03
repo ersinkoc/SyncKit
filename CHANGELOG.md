@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-03
+
 ### Fixed
 
 - `networkMonitor` kept a ping that was in flight when the plugin was uninstalled (for example by `destroy()`): the request was not aborted, its `pingTimeout` timer stayed pending, and its answer still changed `isOnline()`. Uninstalling now aborts pending pings and clears their timers.
@@ -174,7 +176,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Zero runtime dependencies
 - Peer dependencies: React >= 17, Vue >= 3, Svelte >= 3 (all optional)
 
-[Unreleased]: https://github.com/ersinkoc/SyncKit/compare/v1.3.1...HEAD
+[Unreleased]: https://github.com/ersinkoc/SyncKit/compare/v1.3.2...HEAD
+[1.3.2]: https://github.com/ersinkoc/SyncKit/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/ersinkoc/SyncKit/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/ersinkoc/SyncKit/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/ersinkoc/SyncKit/compare/v1.2.0...v1.2.1
