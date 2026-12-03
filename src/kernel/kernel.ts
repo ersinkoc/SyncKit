@@ -921,10 +921,15 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown> implements Syn
       settle.delete(id)
     }
 
+    // Mark the whole group in flight before the first await, so a retry() of a later
+    // member meanwhile shares this execution instead of sending the operation again.
     for (const op of group) {
       let resolveResult!: (result: SyncResult<TResult>) => void
       void this.trackInFlight(op.id, new Promise((resolve) => (resolveResult = resolve)))
       settle.set(op.id, resolveResult)
+    }
+
+    for (const op of group) {
       const start = Date.now()
       const proceed = await this.beginOperation(op)
       if (proceed === true) {

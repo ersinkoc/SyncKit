@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `networkMonitor` kept a ping that was in flight when the plugin was uninstalled (for example by `destroy()`): the request was not aborted, its `pingTimeout` timer stayed pending, and its answer still changed `isOnline()`. Uninstalling now aborts pending pings and clears their timers.
 - `registerServiceWorker()` started a new auto-update interval on every call and never stopped it, so registering twice doubled the update checks and `unregisterServiceWorker()` left `registration.update()` running every `autoUpdateInterval`. Re-registering now replaces the registration's timer, and a successful `unregisterServiceWorker()` stops it.
+- With `batchingPlugin` (or any `groupForSync` hook), calling `retry()` on a later operation of a group while the group was still starting (for example during an async `beforeSync` hook) sent that operation twice: once through the executor and again in the batch. The whole group is now marked in flight up front, so `retry()` shares the batch's execution and result.
 
 ## [1.3.1] - 2026-12-02
 

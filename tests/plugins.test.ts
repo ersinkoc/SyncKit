@@ -9,7 +9,7 @@ import {
   syncUIPlugin,
 } from '../src/plugins'
 import type { BatchCompleteEvent, Operation } from '../src/types'
-import { httpError, makeKit, waitFor } from './helpers'
+import { deferred, httpError, makeKit, waitFor } from './helpers'
 
 const kits: Array<{ destroy(): Promise<void> }> = []
 afterEach(async () => {
@@ -213,6 +213,48 @@ describe('batching plugin', () => {
     kit.push({ resource: 'b', method: 'POST', payload: 1 })
     kit.push({ resource: 'b', method: 'POST', payload: 1 })
     expect((await kit.sync()).every((r) => !r.success)).toBe(true)
+  })
+
+  it('retry() of a group member while the group starts shares the batch (no double send)', async () => {
+    const releaseFirst = deferred<boolean>()
+    const firstEntered = deferred()
+    const sent: string[] = []
+    const { kit, calls } = await started({
+      autoSync: false,
+      plugins: [
+        batchingPlugin({
+          batchExecutor: async (ops) => {
+            sent.push(...ops.map((o) => o.payload as string))
+            return ops.map(() => 'ok')
+          },
+        }),
+        {
+          name: 'gate',
+          version: '1',
+          type: 'optional',
+          install() {},
+          uninstall() {},
+          hooks: {
+            beforeSync: (op: Operation) => {
+              if (op.payload !== 'a') return true
+              firstEntered.resolve(undefined)
+              return releaseFirst.promise
+            },
+          },
+        },
+      ],
+    })
+    kit.push({ resource: 'r', method: 'POST', payload: 'a' })
+    const b = kit.push({ resource: 'r', method: 'POST', payload: 'b' })
+    const run = kit.sync()
+    await firstEntered.promise
+    const retried = kit.retry(b.operationId)
+    releaseFirst.resolve(true)
+    const [, retryResult] = await Promise.all([run, retried])
+    expect(calls.map((o) => o.payload)).toEqual([])
+    expect(sent).toEqual(['a', 'b'])
+    expect(retryResult.success).toBe(true)
+    expect(kit.getQueue()).toEqual([])
   })
 })
 
