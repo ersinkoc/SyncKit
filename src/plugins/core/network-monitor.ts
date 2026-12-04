@@ -1,4 +1,5 @@
 import type { Plugin, SyncKit, Unsubscribe } from '../../types'
+import { callSafely } from '../../utils/call-safely'
 
 /**
  * Connection type from Network Information API.
@@ -289,11 +290,7 @@ export class NetworkMonitorPlugin implements Plugin {
    */
   private notifyStatusChange(online: boolean): void {
     this.statusHandlers.forEach((handler) => {
-      try {
-        handler(online)
-      } catch (error) {
-        console.error('Error in status change handler:', error)
-      }
+      callSafely('[synckit] Error in status change handler:', () => handler(online))
     })
   }
 }

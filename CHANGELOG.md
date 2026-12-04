@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An `async` event handler (`on()` / `onAny()`), operation `onSuccess` / `onError` callback or network status handler that rejected caused an unhandled promise rejection (which crashes Node by default). Rejections are now logged like synchronous throws, with a `[synckit]` prefix (event handler, status handler and plugin `uninstall()` errors were logged without it).
+- A plugin's `async` `beforePush` hook still makes `push()` throw a `TypeError` (the hook must be synchronous), but its rejection is now logged instead of being left unhandled.
+
 ## [1.3.4] - 2026-12-04
 
 ### Fixed

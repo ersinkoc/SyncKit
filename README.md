@@ -396,6 +396,8 @@ See the [full API documentation](https://synckit.oxog.dev/docs/api).
 - `batch-start` / `batch-complete` - Batch lifecycle (batching plugin)
 - `storage-error` - Persisting the queue failed
 
+Errors thrown by your callbacks (event handlers, `onSuccess` / `onError`, plugin hooks), including rejected promises from `async` ones, never stop the sync or the other handlers: they are logged with `console.error` and a `[synckit]` prefix.
+
 ## Examples
 
 See the [examples directory](./examples) for complete working examples:

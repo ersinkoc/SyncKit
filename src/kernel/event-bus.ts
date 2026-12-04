@@ -1,3 +1,4 @@
+import { callSafely } from '../utils/call-safely'
 import type { EventType, KernelEvent, EventHandler, Unsubscribe } from '../types'
 
 /**
@@ -112,12 +113,8 @@ export class EventBus {
       const handlersArray = Array.from(handlers)
 
       for (const handler of handlersArray) {
-        try {
-          handler(event)
-        } catch (error) {
-          // Log error but don't throw - one bad handler shouldn't break others
-          console.error(`Error in event handler for '${event.type}':`, error)
-        }
+        // Log errors but don't throw - one bad handler shouldn't break others
+        callSafely(`[synckit] Error in event handler for '${event.type}':`, () => handler(event))
       }
     }
 
@@ -126,11 +123,7 @@ export class EventBus {
       const anyHandlersArray = Array.from(this.anyListeners)
 
       for (const handler of anyHandlersArray) {
-        try {
-          handler(event)
-        } catch (error) {
-          console.error(`Error in 'any' event handler:`, error)
-        }
+        callSafely(`[synckit] Error in 'any' event handler:`, () => handler(event))
       }
     }
   }

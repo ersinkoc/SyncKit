@@ -24,6 +24,7 @@ import { generateId } from '../utils/uid'
 import type { QueueManagerAPI } from '../plugins/core/queue-manager'
 import type { NetworkMonitorAPI } from '../plugins/core/network-monitor'
 import { timerDelay } from '../utils/timer'
+import { callSafely } from '../utils/call-safely'
 import type { RetryEngineAPI } from '../plugins/core/retry-engine'
 import {
   extractServerData,
@@ -329,6 +330,8 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown> implements Syn
       if (!hook) continue
       const result = hook(modifiedOp)
       if (isThenable(result)) {
+        // push() reports the misuse; a rejection of the ignored promise is logged
+        callSafely(`[synckit] Error in beforePush hook of plugin '${plugin.name}':`, () => result)
         throw new TypeError(
           `Plugin '${plugin.name}': beforePush must be synchronous (push() is synchronous)`
         )
@@ -1145,12 +1148,9 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown> implements Syn
       callbacks = this.callbacks.get(op.id)
       this.callbacks.delete(op.id)
     }
-    if (callbacks?.onSuccess) {
-      try {
-        callbacks.onSuccess(result)
-      } catch (error) {
-        console.error('[synckit] Error in onSuccess callback:', error)
-      }
+    const onSuccess = callbacks?.onSuccess
+    if (onSuccess) {
+      callSafely('[synckit] Error in onSuccess callback:', () => onSuccess(result))
     }
 
     await this.runAfterSync(op, syncResult)
@@ -1201,12 +1201,9 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown> implements Syn
     }
 
     const callbacks = stillQueued ? this.callbacks.get(op.id) : undefined
-    if (callbacks?.onError) {
-      try {
-        callbacks.onError(error)
-      } catch (err) {
-        console.error('[synckit] Error in onError callback:', err)
-      }
+    const onError = callbacks?.onError
+    if (onError) {
+      callSafely('[synckit] Error in onError callback:', () => onError(error))
     }
 
     // Run afterSync hooks (retry engine schedules the retry here and sets nextRetryAt)

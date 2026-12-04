@@ -98,7 +98,7 @@ export class PluginRegistry {
     try {
       await wrapper.plugin.uninstall()
     } catch (error) {
-      console.error(`Error uninstalling plugin '${name}':`, error)
+      console.error(`[synckit] Error uninstalling plugin '${name}':`, error)
     }
 
     // Unsubscribe all hooks
