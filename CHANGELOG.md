@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `createSyncKit()` / `configure()` options passed explicitly as `undefined` (for example `autoSync: props.autoSync` from a wrapper) replaced the defaults: `autoSync: undefined` turned auto-sync off, so pushed operations were never sent automatically. Undefined options now keep the default (or, in `configure()`, the current value).
+- `networkMonitor({ pingUrl, pingTimeout: undefined, pingInterval: undefined })` aborted every ping after ~0 ms and reported the app offline while the server was reachable. Undefined ping options now keep their defaults (5000 ms timeout, 30000 ms interval).
+- `syncInterval: Infinity`, or any value above the 2147483647 ms timer limit, polled about every millisecond, because timers clamp such delays to ~1 ms. `Infinity` now means "never poll" (like `0`), and larger finite values are capped at the timer limit.
+- `syncUIPlugin` notifications with `duration: Infinity` (or `notificationDuration: Infinity`, or more than 2147483647 ms) disappeared after ~1 ms instead of staying, and `registerServiceWorker({ autoUpdateInterval: Infinity })` called `registration.update()` about every millisecond. `Infinity` now means "never" (the notification stays until removed; no periodic update checks), and larger finite values are capped at the timer limit.
+
 ## [1.3.2] - 2026-12-03
 
 ### Fixed

@@ -1,4 +1,5 @@
 import type { Plugin, SyncKit, KernelEvent, Unsubscribe } from '../../types'
+import { timerDelay } from '../../utils/timer'
 
 /**
  * UI notification type.
@@ -347,10 +348,12 @@ export class SyncUIPlugin implements Plugin {
     }
 
     // Auto-remove after duration
-    if (fullNotification.duration && fullNotification.duration > 0) {
+    // (Infinity keeps it until removed; durations above the timer limit are capped)
+    const duration = timerDelay(fullNotification.duration)
+    if (duration !== null) {
       const timer = setTimeout(() => {
         this.removeNotification(id)
-      }, fullNotification.duration)
+      }, duration)
 
       this.notificationTimers.set(id, timer)
     }

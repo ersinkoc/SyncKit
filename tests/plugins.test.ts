@@ -570,6 +570,21 @@ describe('sync-ui plugin', () => {
     await kit.unregister('sync-ui')
   })
 
+  it('keeps a notification with an infinite or over-limit duration', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const ui = syncUIPlugin()
+      ui.install({ onAny: () => () => {} } as any)
+      ui.api.addNotification({ type: 'info', message: 'sticky', duration: Infinity })
+      ui.api.addNotification({ type: 'info', message: 'long', duration: 2 ** 31 })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(ui.api.getState().notifications.map((n) => n.message)).toEqual(['sticky', 'long'])
+      await ui.uninstall()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('supports a custom formatter and quiet options', async () => {
     const ui = syncUIPlugin({
       showSuccess: false,

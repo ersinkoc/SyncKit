@@ -137,6 +137,33 @@ describe('network monitor', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
+  it('ping options passed as undefined keep their defaults', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    const fetchMock = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => resolve(new Response(null)), 50)
+          init.signal!.addEventListener('abort', () => {
+            clearTimeout(timer)
+            reject(new Error('aborted'))
+          })
+        })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const monitor = networkMonitor({
+      pingUrl: '/ping',
+      pingInterval: undefined,
+      pingTimeout: undefined,
+    })
+    monitor.install({ emit: () => {} } as any)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(monitor.api.isOnline()).toBe(true)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(30000)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    monitor.uninstall()
+  })
+
   it('uninstall cancels a ping in flight', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     let signal: AbortSignal | undefined

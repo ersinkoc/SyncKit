@@ -23,6 +23,7 @@ import { PluginRegistry } from './plugin-registry'
 import { generateId } from '../utils/uid'
 import type { QueueManagerAPI } from '../plugins/core/queue-manager'
 import type { NetworkMonitorAPI } from '../plugins/core/network-monitor'
+import { timerDelay } from '../utils/timer'
 import type { RetryEngineAPI } from '../plugins/core/retry-engine'
 import {
   extractServerData,
@@ -78,6 +79,15 @@ function toError(error: unknown): Error {
   const wrapped = new Error(typeof error === 'string' ? error : 'Non-error value thrown')
   ;(wrapped as Error & { cause?: unknown }).cause = error
   return wrapped
+}
+
+/** Copy of `options` without undefined-valued keys, so they fall back to the defaults. */
+function withoutUndefined<T extends object>(options: T | undefined): Partial<T> {
+  const result: Partial<T> = {}
+  for (const key of Object.keys(options ?? {}) as (keyof T)[]) {
+    if (options![key] !== undefined) result[key] = options![key]
+  }
+  return result
 }
 
 function isThenable(value: unknown): value is PromiseLike<unknown> {
@@ -745,9 +755,9 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown> implements Syn
     const previousInterval = this.options.syncInterval
     this.options = this.mergeOptions({
       ...this.options,
-      ...options,
+      ...withoutUndefined(options),
       // A partial `retry` updates the current retry options instead of resetting the rest
-      retry: { ...this.options.retry, ...options.retry },
+      retry: { ...this.options.retry, ...withoutUndefined(options.retry) },
     })
     if (this.initialized && this.options.syncInterval !== previousInterval) {
       this.startSyncInterval()
@@ -797,8 +807,9 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown> implements Syn
       clearInterval(this.syncIntervalTimer)
       this.syncIntervalTimer = null
     }
-    const interval = this.options.syncInterval
-    if (interval && interval > 0) {
+    // Infinity means "never"; finite values above the timer limit are capped (they would fire after ~1 ms)
+    const interval = timerDelay(this.options.syncInterval)
+    if (interval !== null) {
       this.syncIntervalTimer = setInterval(() => {
         if (this.online && !this.paused) {
           this.requestSync()
@@ -1572,10 +1583,10 @@ export class SyncKitKernel<TPayload = unknown, TResult = unknown> implements Syn
     }
     return {
       ...DEFAULT_OPTIONS,
-      ...options,
+      ...withoutUndefined(options),
       retry: {
         ...DEFAULT_OPTIONS.retry,
-        ...options.retry,
+        ...withoutUndefined(options.retry),
       },
     } as KernelOptions<TPayload, TResult>
   }

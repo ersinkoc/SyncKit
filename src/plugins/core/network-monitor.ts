@@ -87,9 +87,10 @@ export class NetworkMonitorPlugin implements Plugin {
 
   constructor(options: NetworkMonitorOptions = {}) {
     this.options = {
-      pingInterval: 30000,
-      pingTimeout: 5000,
-      ...options,
+      pingUrl: options.pingUrl,
+      // `??` so an explicit undefined keeps the default instead of a ~0 ms timer
+      pingInterval: options.pingInterval ?? 30000,
+      pingTimeout: options.pingTimeout ?? 5000,
     }
   }
 

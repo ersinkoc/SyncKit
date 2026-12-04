@@ -476,6 +476,38 @@ describe('sync ordering and concurrency', () => {
     }
   })
 
+  it('an infinite or over-limit syncInterval does not poll every millisecond', async () => {
+    vi.useFakeTimers()
+    try {
+      for (const syncInterval of [Infinity, 2 ** 31]) {
+        const { kit } = makeKit({ autoSync: false, syncInterval })
+        await kit.init()
+        const sync = vi.spyOn(kit, 'sync')
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(sync).not.toHaveBeenCalled()
+        await kit.destroy()
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('options passed as undefined keep their defaults (autoSync)', async () => {
+    const { kit, calls } = makeKit({ autoSync: undefined })
+    track(kit)
+    await kit.init()
+    kit.push({ resource: 'a', method: 'POST', payload: 1 })
+    await waitFor(() => calls.length === 1)
+
+    const manual = makeKit({ autoSync: false })
+    track(manual.kit)
+    await manual.kit.init()
+    manual.kit.configure({ autoSync: undefined })
+    manual.kit.push({ resource: 'a', method: 'POST', payload: 1 })
+    await flush(20)
+    expect(manual.calls).toHaveLength(0)
+  })
+
   it('reports sync failures from background syncs instead of rejecting', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { kit } = makeKit()

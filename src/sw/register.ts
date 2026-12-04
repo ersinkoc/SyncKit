@@ -1,3 +1,5 @@
+import { timerDelay } from '../utils/timer'
+
 /**
  * Service Worker Registration Utilities.
  * Provides helpers for registering and managing service workers.
@@ -112,12 +114,14 @@ export async function registerServiceWorker(
     // Auto-update check (the interval does not keep a Node.js process alive)
     clearInterval(updateTimers.get(registration))
     updateTimers.delete(registration)
-    if (autoUpdateInterval > 0) {
+    // (Infinity means no periodic checks; intervals above the timer limit are capped)
+    const updateInterval = timerDelay(autoUpdateInterval)
+    if (updateInterval !== null) {
       const timer = setInterval(() => {
         registration.update().catch((error) => {
           console.error('Failed to check for service worker updates:', error)
         })
-      }, autoUpdateInterval)
+      }, updateInterval)
       ;(timer as { unref?: () => void }).unref?.()
       updateTimers.set(registration, timer)
     }

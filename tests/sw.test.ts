@@ -387,6 +387,26 @@ describe('service worker registration (page side)', () => {
     ])
   })
 
+  it('does not check for updates every millisecond with an infinite autoUpdateInterval', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const registration = Object.assign(new EventTarget(), {
+      installing: null,
+      update: vi.fn(async () => {}),
+      unregister: vi.fn(async () => true),
+    })
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { register: vi.fn(async () => registration), ready: Promise.resolve(registration) },
+    })
+    await registerServiceWorker({ autoUpdateInterval: Infinity })
+    expect(vi.getTimerCount()).toBe(0)
+    await registerServiceWorker({ autoUpdateInterval: 2 ** 31 })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(registration.update).not.toHaveBeenCalled()
+    expect(await unregisterServiceWorker()).toBe(true)
+    vi.useRealTimers()
+  })
+
   it('stops the auto-update timer on unregistration and re-registration', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     let unregistered = false
