@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.4] - 2026-12-04
+
 ### Fixed
 
 - The queue manager's `enqueue()` and `update()` accepted `Object.prototype` names such as `'toString'` or `'constructor'` as a priority: the check used `priority in ranks`. `update(id, { priority: 'toString' })` then threw only after it had changed the operation and taken it out of the priority queue, so the operation stayed queued with an invalid priority and was never synced. Only `critical`, `high`, `normal` and `low` are accepted now, and a rejected priority leaves the operation unchanged.
@@ -189,7 +191,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Zero runtime dependencies
 - Peer dependencies: React >= 17, Vue >= 3, Svelte >= 3 (all optional)
 
-[Unreleased]: https://github.com/ersinkoc/SyncKit/compare/v1.3.3...HEAD
+[Unreleased]: https://github.com/ersinkoc/SyncKit/compare/v1.3.4...HEAD
+[1.3.4]: https://github.com/ersinkoc/SyncKit/compare/v1.3.3...v1.3.4
 [1.3.3]: https://github.com/ersinkoc/SyncKit/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/ersinkoc/SyncKit/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/ersinkoc/SyncKit/compare/v1.3.0...v1.3.1
