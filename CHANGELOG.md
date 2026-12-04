@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The queue manager's `enqueue()` and `update()` accepted `Object.prototype` names such as `'toString'` or `'constructor'` as a priority: the check used `priority in ranks`. `update(id, { priority: 'toString' })` then threw only after it had changed the operation and taken it out of the priority queue, so the operation stayed queued with an invalid priority and was never synced. Only `critical`, `high`, `normal` and `low` are accepted now, and a rejected priority leaves the operation unchanged.
+
 ## [1.3.3] - 2026-12-04
 
 ### Fixed

@@ -30,6 +30,10 @@ const PRIORITY_RANK: Record<Priority, number> = {
   low: 3,
 }
 
+/** Own keys only: `'toString' in PRIORITY_RANK` would accept inherited names. */
+const isPriority = (priority: unknown): priority is Priority =>
+  typeof priority === 'string' && Object.prototype.hasOwnProperty.call(PRIORITY_RANK, priority)
+
 /**
  * Queue Manager Plugin - manages the operation queue with priority support.
  * Core plugin (always loaded).
@@ -86,7 +90,7 @@ export class QueueManagerPlugin implements Plugin {
    * the queued one (no duplicates).
    */
   private enqueue(operation: Operation): void {
-    if (!(operation.priority in PRIORITY_RANK)) {
+    if (!isPriority(operation.priority)) {
       throw new Error(`Invalid priority '${String(operation.priority)}'`)
     }
     const existing = this.operationsMap.get(operation.id)
@@ -151,7 +155,7 @@ export class QueueManagerPlugin implements Plugin {
     }
 
     const priorityChanged = updates.priority !== undefined && updates.priority !== op.priority
-    if (priorityChanged && !(updates.priority! in PRIORITY_RANK)) {
+    if (priorityChanged && !isPriority(updates.priority)) {
       throw new Error(`Invalid priority '${String(updates.priority)}'`)
     }
 

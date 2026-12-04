@@ -161,4 +161,19 @@ describe('queue manager', () => {
     })
     qm.uninstall()
   })
+
+  it('rejects Object.prototype names as priorities without corrupting the queued operation', () => {
+    const qm = queueManager()
+    qm.install({ emit: () => {} } as any)
+    const { api } = qm
+    api.enqueue(op('a', { priority: 'low' }))
+    for (const priority of ['toString', 'constructor', 'hasOwnProperty']) {
+      expect(() => api.update('a', { priority } as any)).toThrow(/Invalid priority/)
+      expect(() => api.enqueue(op('a', { priority } as any))).toThrow(/Invalid priority/)
+    }
+    expect(api.getById('a')!.priority).toBe('low')
+    expect(api.count()).toBe(1)
+    expect(api.dequeue()!.id).toBe('a')
+    qm.uninstall()
+  })
 })
