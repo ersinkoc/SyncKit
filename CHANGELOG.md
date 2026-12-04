@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.3] - 2026-12-04
+
 ### Fixed
 
 - `createSyncKit()` / `configure()` options passed explicitly as `undefined` (for example `autoSync: props.autoSync` from a wrapper) replaced the defaults: `autoSync: undefined` turned auto-sync off, so pushed operations were never sent automatically. Undefined options now keep the default (or, in `configure()`, the current value).
@@ -183,7 +185,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Zero runtime dependencies
 - Peer dependencies: React >= 17, Vue >= 3, Svelte >= 3 (all optional)
 
-[Unreleased]: https://github.com/ersinkoc/SyncKit/compare/v1.3.2...HEAD
+[Unreleased]: https://github.com/ersinkoc/SyncKit/compare/v1.3.3...HEAD
+[1.3.3]: https://github.com/ersinkoc/SyncKit/compare/v1.3.2...v1.3.3
 [1.3.2]: https://github.com/ersinkoc/SyncKit/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/ersinkoc/SyncKit/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/ersinkoc/SyncKit/compare/v1.2.1...v1.3.0
