@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Sync UI plugin: `notificationDuration: 0` auto-removed notifications after 5 s (the default), although `duration: 0` on a single notification keeps it until removed; `0` now keeps them for both. `maxNotifications: 0` kept 5 notifications; it now keeps none.
 - An `async` event handler (`on()` / `onAny()`), operation `onSuccess` / `onError` callback or network status handler that rejected caused an unhandled promise rejection (which crashes Node by default). Rejections are now logged like synchronous throws, with a `[synckit]` prefix (event handler, status handler and plugin `uninstall()` errors were logged without it).
 - A plugin's `async` `beforePush` hook still makes `push()` throw a `TypeError` (the hook must be synchronous), but its rejection is now logged instead of being left unhandled.
 

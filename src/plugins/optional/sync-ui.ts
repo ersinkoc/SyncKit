@@ -70,13 +70,13 @@ export interface SyncUIOptions {
   showRetries?: boolean
 
   /**
-   * Notification duration (ms).
+   * Notification duration (ms). `0` or `Infinity` keeps notifications until removed.
    * @default 5000
    */
   notificationDuration?: number
 
   /**
-   * Maximum number of notifications to keep.
+   * Maximum number of notifications to keep (`0` keeps none).
    * @default 5
    */
   maxNotifications?: number
@@ -149,8 +149,11 @@ export class SyncUIPlugin implements Plugin {
       showSuccess: options.showSuccess ?? true,
       showErrors: options.showErrors ?? true,
       showRetries: options.showRetries ?? false,
-      notificationDuration: options.notificationDuration || 5000,
-      maxNotifications: options.maxNotifications || 5,
+      notificationDuration: options.notificationDuration ?? 5000,
+      // NaN is no limit at all: fall back to the default rather than keep every notification
+      maxNotifications: Number.isNaN(options.maxNotifications)
+        ? 5
+        : (options.maxNotifications ?? 5),
       formatMessage: options.formatMessage,
     }
   }
@@ -336,7 +339,7 @@ export class SyncUIPlugin implements Plugin {
     this.state.notifications.push(fullNotification)
 
     // Trim to max notifications
-    if (this.state.notifications.length > this.options.maxNotifications) {
+    while (this.state.notifications.length > Math.max(0, this.options.maxNotifications)) {
       const removed = this.state.notifications.shift()
       if (removed) {
         const timer = this.notificationTimers.get(removed.id)
@@ -348,9 +351,9 @@ export class SyncUIPlugin implements Plugin {
     }
 
     // Auto-remove after duration
-    // (Infinity keeps it until removed; durations above the timer limit are capped)
+    // (0 and Infinity keep it until removed; durations above the timer limit are capped)
     const duration = timerDelay(fullNotification.duration)
-    if (duration !== null) {
+    if (duration !== null && this.state.notifications.includes(fullNotification)) {
       const timer = setTimeout(() => {
         this.removeNotification(id)
       }, duration)

@@ -94,6 +94,25 @@ describe('analytics plugin branches', () => {
 })
 
 describe('sync-ui plugin branches', () => {
+  it('sync UI keeps notificationDuration 0 (no auto-removal) and maxNotifications 0 (keep none)', () => {
+    vi.useFakeTimers()
+    try {
+      const persistent = syncUIPlugin({ notificationDuration: 0 })
+      persistent.install(eventKernel({ getStatus: () => ({ pending: 0, syncing: 0 }) }).kernel)
+      persistent.api.addNotification({ type: 'info', message: 'stays' })
+      vi.advanceTimersByTime(60_000)
+      expect(persistent.api.getState().notifications.map((n) => n.message)).toEqual(['stays'])
+
+      const none = syncUIPlugin({ maxNotifications: 0 })
+      none.install(eventKernel({ getStatus: () => ({ pending: 0, syncing: 0 }) }).kernel)
+      none.api.addNotification({ type: 'info', message: 'dropped' })
+      expect(none.api.getState().notifications).toEqual([])
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('tracks runs quietly and trims notifications without timers', async () => {
     const ui = syncUIPlugin({ showSuccess: false, maxNotifications: 1 })
     const { kernel, emit } = eventKernel({ getStatus: () => ({ pending: 0, syncing: 0 }) })
